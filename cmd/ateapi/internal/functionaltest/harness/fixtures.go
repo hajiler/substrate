@@ -61,6 +61,39 @@ func (h *Harness) WithExternalVolume(name, mountPath string) TemplateOption {
 	}
 }
 
+// WithSharedVolume makes the template's container mount the existing
+// ExternalVolume ref at mountPath.
+func (h *Harness) WithSharedVolume(name, mountPath string, ref *ateapi.ObjectRef) TemplateOption {
+	return func(tmpl *ateapi.ActorTemplate) {
+		tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{
+			Name:     name,
+			External: &ateapi.ExternalVolumeSource{ExternalVolume: ref},
+		})
+		c := tmpl.Containers[0]
+		c.VolumeMounts = append(c.VolumeMounts, &ateapi.VolumeMount{Name: name, MountPath: mountPath})
+	}
+}
+
+// ImportVolume makes a volume with the given ID exist in the volume plugin
+// and imports it into atespace as the ExternalVolume name.
+func (h *Harness) ImportVolume(atespace, name, volumeID string, mode ateapi.AccessMode) *ateapi.ObjectRef {
+	h.t.Helper()
+	h.Volumes.Add(volumeID)
+	if _, err := h.Control.ImportExternalVolume(h.ctx, &ateapi.ImportExternalVolumeRequest{
+		Metadata: &ateapi.ResourceMetadata{Atespace: atespace, Name: name},
+		VolumeRef: &ateapi.ExternalVolumeRef{
+			Csi: &ateapi.CsiVolumeImportRef{
+				DriverRef: &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()},
+				VolumeId:  volumeID,
+			},
+			AccessMode: mode,
+		},
+	}); err != nil {
+		h.t.Fatalf("importing volume %s: %v", volumeID, err)
+	}
+	return &ateapi.ObjectRef{Atespace: atespace, Name: name}
+}
+
 // CreateAtespace creates the atespace name.
 func (h *Harness) CreateAtespace(name string) string {
 	h.t.Helper()

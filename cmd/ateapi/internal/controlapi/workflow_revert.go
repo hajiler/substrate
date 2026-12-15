@@ -186,7 +186,7 @@ func (w *ActorWorkflow) ensureWorkerDiscarded(ctx context.Context, actorRef reso
 			}
 			forgetNode = true
 		}
-		if err := w.ensureVolumesDetached(ctx, actor, actorTemplate, "DetachVolumesForRevert", ateattr.OperationRevert); err != nil {
+		if err := w.ensureVolumesDetached(ctx, actor, actorTemplate, "DetachVolumesForRevert"); err != nil {
 			return err
 		}
 		if forgetNode {
@@ -195,7 +195,7 @@ func (w *ActorWorkflow) ensureWorkerDiscarded(ctx context.Context, actorRef reso
 			}
 		}
 	}
-	return nil
+	return w.ensureVolumesReleased(ctx, actor)
 }
 
 // ensureInProgressSnapshotDiscarded removes pending uploads of the discarded execution.

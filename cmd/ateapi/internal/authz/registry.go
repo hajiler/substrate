@@ -404,6 +404,12 @@ var defaultRPCPermissions = map[string]rpcRule{
 	ateapi.Control_ListExternalVolumes_FullMethodName: rule(checksOf(func(r *ateapi.ListExternalVolumesRequest) ([]check, field.ErrorList) {
 		return onAtespaceOrGlobal(RelationCanListExternalVolumes, r.GetAtespace(), field.NewPath("atespace"))
 	})),
+	ateapi.Control_ImportExternalVolume_FullMethodName: rule(checksOf(func(*ateapi.ImportExternalVolumeRequest) ([]check, field.ErrorList) {
+		return onGlobal(RelationCanImportExternalVolume)
+	})),
+	ateapi.Control_DeleteExternalVolume_FullMethodName: rule(checksOf(func(r *ateapi.DeleteExternalVolumeRequest) ([]check, field.ErrorList) {
+		return onExternalVolume(RelationCanDelete, r.GetExternalVolume(), field.NewPath("external_volume"))
+	})),
 	ateapi.Control_ListUsableExternalVolumes_FullMethodName: rule(checksOf(func(r *ateapi.ListUsableExternalVolumesRequest) ([]check, field.ErrorList) {
 		return onAtespace(RelationCanListUsableExternalVolumes, r.GetAtespace().GetName(), field.NewPath("atespace", "name"))
 	})),

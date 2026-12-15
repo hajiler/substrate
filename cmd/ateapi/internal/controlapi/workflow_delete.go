@@ -237,7 +237,7 @@ func (w *ActorWorkflow) ensureVolumesDetachedForDelete(ctx context.Context, acto
 	if err != nil {
 		return err
 	}
-	return detachActorVolumes(ctx, w.pluginRegistry, actor, volumes, actorTemplate, "delete")
+	return detachActorVolumes(ctx, w.pluginRegistry, w.store, actor, volumes, actorTemplate)
 }
 
 // ensureWorkerReleased releases the worker assigned to the actor. An actor

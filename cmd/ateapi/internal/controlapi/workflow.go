@@ -187,6 +187,11 @@ type actorWorkflowStore interface {
 	MarkTagForDeletion(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition, mutate func(toUpdate *ateapi.Tag) error) (*ateapi.Tag, error)
 	DeleteTag(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition) (*ateapi.Tag, error)
 	externalVolumeStore
+	volumeAttachStore
+	CreateActorVolumeRef(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorRef resources.ActorRef, actorUID string) error
+	ExternalVolumeSharedWith(ctx context.Context, volumeRef resources.ExternalVolumeRef, atespace string) (bool, error)
+	ClaimActorVolumeRef(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID string, exclusive bool) error
+	ReleaseActorVolumeRefs(ctx context.Context, actorRef resources.ActorRef, actorUID string) error
 	GetActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef) (*ateapi.ActorTemplate, error)
 	GetExternalVolumeClass(ctx context.Context, name string) (*ateapi.ExternalVolumeClass, error)
 	GetCSIDriver(ctx context.Context, name string) (*ateapi.CsiDriver, error)

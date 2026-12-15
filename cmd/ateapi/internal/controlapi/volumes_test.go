@@ -56,6 +56,40 @@ func provisionedVolume(name, driver, volumeID string) actorVolume {
 	return actorVolume{name: name, csi: &ateapi.CsiVolumeStatus{VolumeId: volumeID, DriverName: driver}}
 }
 
+// referenceVolumes records an ExternalVolume, and the actor's ref to it, for
+// each provisioned volume, and points the volume at it. With node set, the
+// ref is active and attached to node.
+func referenceVolumes(t *testing.T, ctx context.Context, st store.Interface, actor *ateapi.Actor, node string, volumes ...actorVolume) []actorVolume {
+	t.Helper()
+	uid := actor.GetMetadata().GetUid()
+	for i, vol := range volumes {
+		if vol.csi == nil {
+			continue
+		}
+		ref := provisionedExternalVolumeRef(actor, vol.name)
+		record := &ateapi.ExternalVolume{Metadata: &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name}, Status: &ateapi.ExternalVolumeStatus{Csi: vol.csi}}
+		if _, err := st.CreateExternalVolume(ctx, record); err != nil && !errors.Is(err, store.ErrAlreadyExists) {
+			t.Fatalf("CreateExternalVolume(%s): %v", ref, err)
+		}
+		if err := st.CreateActorVolumeRef(ctx, ref, resources.ActorRefFromActor(actor), uid); err != nil {
+			t.Fatalf("CreateActorVolumeRef(%s): %v", ref, err)
+		}
+		if node != "" {
+			if err := st.ClaimActorVolumeRef(ctx, ref, uid, true); err != nil {
+				t.Fatalf("ClaimActorVolumeRef(%s): %v", ref, err)
+			}
+			if _, err := st.BeginVolumeAttach(ctx, ref, uid, node); err != nil {
+				t.Fatalf("BeginVolumeAttach(%s): %v", ref, err)
+			}
+			if err := st.FinishVolumeAttach(ctx, ref, uid, node); err != nil {
+				t.Fatalf("FinishVolumeAttach(%s): %v", ref, err)
+			}
+		}
+		volumes[i].ref = ref
+	}
+	return volumes
+}
+
 // bareRecord is an ExternalVolume in team-a that records no CSI volume yet.
 func bareRecord(name string) *ateapi.ExternalVolume {
 	return &ateapi.ExternalVolume{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: name}}
@@ -90,7 +124,7 @@ func volumeTestActorWith(volumes ...*ateapi.ActorExternalVolume) *ateapi.Actor {
 }
 
 var (
-	cmpActorVolumes    = cmp.AllowUnexported(actorVolume{})
+	cmpActorVolumes    = cmp.Options{cmp.AllowUnexported(actorVolume{}), cmpopts.IgnoreFields(actorVolume{}, "ref", "mode")}
 	ignoreStoredFields = protocmp.IgnoreFields(&ateapi.ResourceMetadata{}, "uid", "version", "create_time", "update_time")
 	sortRecordsByName  = cmpopts.SortSlices(func(a, b *ateapi.ExternalVolume) bool {
 		return a.GetMetadata().GetName() < b.GetMetadata().GetName()
@@ -144,7 +178,7 @@ func TestInitialActorVolumes(t *testing.T) {
 			"csi-fast":     {DriverName: "mock-fast"},
 		},
 	}
-	initVols, err := initialExternalVolumes(context.Background(), classes, tmpl)
+	initVols, err := initialExternalVolumes(context.Background(), classes, tmpl, false)
 	if err != nil {
 		t.Fatalf("initialExternalVolumes failed: %v", err)
 	}
@@ -937,7 +971,7 @@ func TestDetachActorVolumes(t *testing.T) {
 				}
 			}
 
-			err := detachActorVolumes(ctx, registry, tt.actor, tt.volumes, tt.template, "test")
+			err := detachActorVolumes(ctx, registry, noRefsAttachStore{}, tt.actor, tt.volumes, tt.template)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("detachActorVolumes() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -951,6 +985,16 @@ func TestDetachActorVolumes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// noRefsAttachStore has no ref for any actor, so a volume is detached from
+// its actor's assigned node.
+type noRefsAttachStore struct {
+	volumeAttachStore
+}
+
+func (noRefsAttachStore) BeginVolumeDetach(context.Context, resources.ExternalVolumeRef, string) (string, bool, error) {
+	return "", false, store.ErrNotFound
 }
 
 type fakeExternalVolumeClassGetter struct {
@@ -1129,7 +1173,7 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 	}
 
 	t.Run("initialExternalVolumes succeeds with ExternalVolumeClass", func(t *testing.T) {
-		got, err := initialExternalVolumes(ctx, classes, tmpl)
+		got, err := initialExternalVolumes(ctx, classes, tmpl, false)
 		if err != nil {
 			t.Fatalf("initialExternalVolumes() failed: %v", err)
 		}
@@ -1175,7 +1219,7 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 
 	t.Run("missing class is a failed precondition", func(t *testing.T) {
 		missing := &fakeExternalVolumeClassGetter{}
-		if _, err := initialExternalVolumes(ctx, missing, tmpl); apierror.Code(err) != codes.FailedPrecondition {
+		if _, err := initialExternalVolumes(ctx, missing, tmpl, false); apierror.Code(err) != codes.FailedPrecondition {
 			t.Errorf("initialExternalVolumes() error = %v, want FailedPrecondition", err)
 		}
 		persistence := newTestPersistence(t)

@@ -33,7 +33,6 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
-	"go.ate.dev/substrate/internal/volume"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -111,10 +110,14 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 		return nil, false, err
 	}
 	actor = created
+	if err = w.ensureVolumesClaimed(leaseCtx, actor, volumes); err != nil {
+		return nil, false, err
+	}
 	var worker *ateapi.Worker
 	var assigned *ateapi.Actor
 	assigned, worker, err = w.ensureWorkerAssigned(leaseCtx, actorRef, actor, actorTemplate, precondition)
 	if err != nil {
+		w.releaseVolumesIfSuspended(leaseCtx, actorRef)
 		return nil, false, err
 	}
 	actor = assigned
@@ -751,23 +754,67 @@ func (w *ActorWorkflow) ensureVolumesAttached(ctx context.Context, actor *ateapi
 	volumePublishContexts := make(map[string]map[string]string)
 	for _, vol := range volumes {
 		slog.InfoContext(ctx, "Attaching volume to node", slog.String("volume_id", vol.csi.GetVolumeId()), slog.String("node", node))
-		plugin, release, err := w.pluginRegistry.GetPlugin(ctx, vol.csi.GetDriverName())
+		publishContext, err := attachActorVolume(ctx, w.pluginRegistry, w.store, actor, vol, node)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get volume plugin for %q: %w", vol.csi.GetDriverName(), err)
+			return nil, err
 		}
-		resp, err := callAttachVolume(ctx, plugin, release, volume.AttachVolumeRequest{
-			VolumeID:     vol.csi.GetVolumeId(),
-			Node:         node,
-			MountOptions: vol.csi.GetMountOptions(),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to attach volume %q to node %q: %w", vol.csi.GetVolumeId(), node, err)
-		}
-		if len(resp.PublishContext) > 0 {
-			volumePublishContexts[vol.name] = resp.PublishContext
+		if len(publishContext) > 0 {
+			volumePublishContexts[vol.name] = publishContext
 		}
 	}
 	return volumePublishContexts, nil
+}
+
+// releaseVolumesIfSuspended marks the actor's refs inactive if the actor is
+// SUSPENDED, best effort.
+func (w *ActorWorkflow) releaseVolumesIfSuspended(ctx context.Context, actorRef resources.ActorRef) {
+	actor, err := w.store.GetActor(ctx, actorRef)
+	if err == nil && actor.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_SUSPENDED && len(actor.GetStatus().GetExternalVolumes()) > 0 {
+		err = w.store.ReleaseActorVolumeRefs(ctx, actorRef, actor.GetMetadata().GetUid())
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "Could not release the external volumes of an actor whose resume failed", slog.Any("actor", actorRef), slog.Any("error", err))
+	}
+}
+
+// ensureVolumesClaimed marks the actor's ref to each of its external volumes
+// active. A READ_WRITE_ONCE volume that another actor holds fails the resume
+// with FailedPrecondition, as does a volume in another atespace that is no
+// longer shared with the actor's.
+func (w *ActorWorkflow) ensureVolumesClaimed(ctx context.Context, actor *ateapi.Actor, volumes []actorVolume) (err error) {
+	ctx, done := stepSpan(ctx, "ClaimVolumes")
+	defer func() { err = done(err) }()
+
+	if len(volumes) == 0 {
+		markSkipped(ctx, "no external volumes")
+		return nil
+	}
+	actorRef := resources.ActorRefFromActor(actor)
+	uid := actor.GetMetadata().GetUid()
+	// A resume that fails before the actor is RESUMING leaves it SUSPENDED,
+	// where nothing else would release what it claimed.
+	defer func() {
+		if err != nil {
+			w.releaseVolumesIfSuspended(ctx, actorRef)
+		}
+	}()
+	for _, vol := range volumes {
+		if err := checkVolumeShared(ctx, w.store, vol.ref, actorRef.Atespace); err != nil {
+			return err
+		}
+		// A volume provisioned for the actor gets its ref here.
+		if err := w.store.CreateActorVolumeRef(ctx, vol.ref, actorRef, uid); err != nil {
+			return fmt.Errorf("while recording the ref to ExternalVolume %s: %w", vol.ref, err)
+		}
+		exclusive := vol.mode == ateapi.AccessMode_ACCESS_MODE_UNSPECIFIED || vol.mode == ateapi.AccessMode_ACCESS_MODE_READ_WRITE_ONCE
+		if err := w.store.ClaimActorVolumeRef(ctx, vol.ref, uid, exclusive); err != nil {
+			if errors.Is(err, store.ErrFailedPrecondition) {
+				return apierror.FailedPrecondition("ExternalVolume %s is held by another actor", vol.ref).WithCause(err)
+			}
+			return fmt.Errorf("while claiming ExternalVolume %s: %w", vol.ref, err)
+		}
+	}
+	return nil
 }
 
 // checkVolumesAttachable returns FailedPrecondition unless every volume is

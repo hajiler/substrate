@@ -2143,7 +2143,7 @@ func TestEnsureVolumesAttached_ReturnsPublishContext(t *testing.T) {
 		},
 	}
 
-	volumes := []actorVolume{provisionedVolume("mounted", "mock", "storage-mounted"), provisionedVolume("unmounted", "mock", "storage-unmounted")}
+	volumes := referenceVolumes(t, ctx, persistence, actor, "", provisionedVolume("mounted", "mock", "storage-mounted"), provisionedVolume("unmounted", "mock", "storage-unmounted"))
 	got, err := w.ensureVolumesAttached(ctx, actor, volumes, worker, tmpl)
 	if err != nil {
 		t.Fatalf("ensureVolumesAttached: %v", err)
@@ -3469,6 +3469,7 @@ func TestResume_ChecksMountedVolumesBeforeAttach(t *testing.T) {
 			actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
 			volumes := []actorVolume{mockVolume("a", "id-a"), mockVolume("u", ""), mockVolume("o", ""), tt.last}
 			actor, wc := seedVolumeAssignFixture(t, ctx, persistence, "node-1", volumes...)
+			referenceVolumes(t, ctx, persistence, actor, "", volumes...)
 			plugin := &publishContextVolumePlugin{}
 			w := newVolumeAssignWorkflow(persistence, wc, plugin)
 			w.gates = gates

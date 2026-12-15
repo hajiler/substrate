@@ -38,6 +38,14 @@ func ValidateGetExternalVolumeRequest(ctx context.Context, gates *preview.Gates,
 	return Validate_GetExternalVolumeRequest(ctx, op, nil, req, nil)
 }
 
+func ValidateImportExternalVolumeRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ImportExternalVolumeRequest) field.ErrorList {
+	return Validate_ImportExternalVolumeRequest(ctx, MakeCreateOp(ctx, gates), nil, req, nil)
+}
+
+func ValidateDeleteExternalVolumeRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DeleteExternalVolumeRequest) field.ErrorList {
+	return Validate_DeleteExternalVolumeRequest(ctx, MakeCreateOp(ctx, gates), nil, req, nil)
+}
+
 func ValidateListExternalVolumesRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ListExternalVolumesRequest) field.ErrorList {
 	op := MakeCreateOp(ctx, gates)
 	return Validate_ListExternalVolumesRequest(ctx, op, nil, req, nil)

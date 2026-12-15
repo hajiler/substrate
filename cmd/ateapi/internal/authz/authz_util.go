@@ -86,6 +86,7 @@ const (
 	RelationCanCreateExternalVolumeClass = "can_create_external_volume_class"
 	RelationCanListExternalVolumeClasses = "can_list_external_volume_classes"
 	RelationCanListUsableExternalVolumes = "can_list_usable_external_volumes"
+	RelationCanImportExternalVolume      = "can_import_external_volume"
 	RelationCanGetReferencePolicy        = "can_get_reference_policy"
 	RelationCanCreateReferencePolicy     = "can_create_reference_policy"
 	RelationCanUpdateReferencePolicy     = "can_update_reference_policy"

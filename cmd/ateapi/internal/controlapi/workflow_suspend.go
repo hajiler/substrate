@@ -124,7 +124,10 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 		return nil, err
 	}
 	// TODO(#2734): An async suspend should skip detaching here, since the actor can resume on the same node.
-	if err = w.ensureVolumesDetached(leaseCtx, actor, actorTemplate, "DetachVolumes", ateattr.OperationSuspend); err != nil {
+	if err = w.ensureVolumesDetached(leaseCtx, actor, actorTemplate, "DetachVolumes"); err != nil {
+		return nil, err
+	}
+	if err = w.ensureVolumesReleased(leaseCtx, actor); err != nil {
 		return nil, err
 	}
 	// FinalizeSuspended clears the WorkerAssignment the labels read, so snapshot
@@ -300,7 +303,7 @@ func (w *ActorWorkflow) newInProgressSnapshotURI(actorTemplate *ateapi.ActorTemp
 // runs it again. spanName distinguishes the suspend and revert steps in
 // traces; op labels the volume metrics.
 // TODO replace re-execution with a proper check on the volumes' attach state.
-func (w *ActorWorkflow) ensureVolumesDetached(ctx context.Context, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, spanName, op string) (err error) {
+func (w *ActorWorkflow) ensureVolumesDetached(ctx context.Context, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, spanName string) (err error) {
 	ctx, done := stepSpan(ctx, spanName)
 	defer func() { err = done(err) }()
 
@@ -313,7 +316,24 @@ func (w *ActorWorkflow) ensureVolumesDetached(ctx context.Context, actor *ateapi
 	if err != nil {
 		return err
 	}
-	return detachActorVolumes(ctx, w.pluginRegistry, actor, volumes, actorTemplate, op)
+	return detachActorVolumes(ctx, w.pluginRegistry, w.store, actor, volumes, actorTemplate)
+}
+
+// ensureVolumesReleased marks the actor's refs to its external volumes
+// inactive, so another actor can claim a READ_WRITE_ONCE volume. It runs after
+// the volumes are detached.
+func (w *ActorWorkflow) ensureVolumesReleased(ctx context.Context, actor *ateapi.Actor) (err error) {
+	ctx, done := stepSpan(ctx, "ReleaseVolumes")
+	defer func() { err = done(err) }()
+
+	if len(actor.GetStatus().GetExternalVolumes()) == 0 {
+		markSkipped(ctx, "no external volumes")
+		return nil
+	}
+	if err := w.store.ReleaseActorVolumeRefs(ctx, resources.ActorRefFromActor(actor), actor.GetMetadata().GetUid()); err != nil {
+		return fmt.Errorf("while releasing external volumes: %w", err)
+	}
+	return nil
 }
 
 // ensureSuspendedFinalized releases the actor's worker (only when it is still

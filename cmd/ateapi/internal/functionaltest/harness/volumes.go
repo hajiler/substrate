@@ -104,6 +104,14 @@ func (v *Volumes) RecordCalls() *grpcfake.Recording[VolumeMethod] {
 	return v.fake.Record()
 }
 
+// Add makes a volume with the given ID exist, as storage created outside
+// Substrate does.
+func (v *Volumes) Add(id string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.volumesByID[id] = &Volume{ID: id, Name: id}
+}
+
 // List returns every volume that exists, sorted by ID.
 func (v *Volumes) List() []Volume {
 	v.mu.Lock()

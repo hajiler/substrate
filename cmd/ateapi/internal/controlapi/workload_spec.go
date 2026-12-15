@@ -17,6 +17,7 @@ package controlapi
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
@@ -144,19 +145,30 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 		return nil
 	}
 	for _, vol := range template.GetVolumes() {
-		if vol.GetExternal().GetTemplate() != nil {
+		if vol.GetExternal() != nil {
 			if !isVolumeMounted(vol.GetName(), template) {
 				continue
 			}
+			i := slices.IndexFunc(volumes, func(actorVol actorVolume) bool { return actorVol.name == vol.GetName() })
+			if i < 0 && vol.GetExternal().GetExternalVolume() != nil {
+				// Only a golden actor has no entry for an ExternalVolume its
+				// template references.
+				workloadSpec.Volumes = append(workloadSpec.Volumes, &ateletpb.Volume{
+					Name:     vol.GetName(),
+					EmptyDir: &ateletpb.EmptyDirVolumeSource{},
+				})
+				continue
+			}
 			var csi *ateapi.CsiVolumeStatus
-			for _, actorVol := range volumes {
-				if actorVol.name == vol.GetName() {
-					csi = actorVol.csi
-					break
-				}
+			if i >= 0 {
+				csi = volumes[i].csi
 			}
 			if csi == nil {
 				return fmt.Errorf("%w: %s", errVolumeNotProvisioned, vol.GetName())
+			}
+			mountOptions := csi.GetMountOptions()
+			if volumes[i].mode == ateapi.AccessMode_ACCESS_MODE_READ_ONLY_MANY && !slices.Contains(mountOptions, "ro") {
+				mountOptions = append(slices.Clone(mountOptions), "ro")
 			}
 			workloadSpec.Volumes = append(workloadSpec.Volumes, &ateletpb.Volume{
 				Name: vol.GetName(),
@@ -165,7 +177,7 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 					DriverName:      csi.GetDriverName(),
 					VolumeContext:   csi.GetVolumeContext(),
 					PublishContext:  volumePublishContexts[vol.GetName()],
-					MountOptions:    csi.GetMountOptions(),
+					MountOptions:    mountOptions,
 				},
 			})
 		}

@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
@@ -34,15 +35,29 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
-// externalVolumeStore keeps the ExternalVolume that records each volume
-// provisioned for an actor.
+// externalVolumeStore keeps the ExternalVolume that records each of an actor's
+// volumes, and the actors' refs to it.
 type externalVolumeStore interface {
 	CreateExternalVolume(ctx context.Context, volume *ateapi.ExternalVolume) (*ateapi.ExternalVolume, error)
 	GetExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef) (*ateapi.ExternalVolume, error)
 	UpdateExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition store.Precondition, mutate func(toUpdate *ateapi.ExternalVolume) error) (*ateapi.ExternalVolume, error)
 	DeleteExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition store.Precondition) (*ateapi.ExternalVolume, error)
+	ListVolumeRefs(ctx context.Context, volumeRef resources.ExternalVolumeRef) ([]store.ActorVolumeRef, error)
+	DeleteActorVolumeRefs(ctx context.Context, actorRef resources.ActorRef, actorUID string) error
+}
+
+// volumeAttachStore tracks, per actor, the node an external volume is attached
+// to, and takes the lease held around attach and detach calls.
+type volumeAttachStore interface {
+	leaseHolder
+	ListVolumeRefs(ctx context.Context, volumeRef resources.ExternalVolumeRef) ([]store.ActorVolumeRef, error)
+	BeginVolumeAttach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID, node string) (bool, error)
+	FinishVolumeAttach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID, node string) error
+	BeginVolumeDetach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID string) (string, bool, error)
+	ClearDetachingVolumeRefs(ctx context.Context, volumeRef resources.ExternalVolumeRef, node string) error
 }
 
 // externalVolumeGetter reads ExternalVolumes.
@@ -51,21 +66,32 @@ type externalVolumeGetter interface {
 }
 
 // actorVolume is one of an actor's external volumes with the CSI volume its
-// ExternalVolume records. csi is nil until the volume is provisioned.
+// ExternalVolume records. csi is nil until the volume is provisioned. ref is
+// zero until the actor references the ExternalVolume.
 type actorVolume struct {
 	name string
+	ref  resources.ExternalVolumeRef
 	csi  *ateapi.CsiVolumeStatus
+	mode ateapi.AccessMode
 }
 
-// templateHasExternalVolumes reports whether template provisions any external
+// templateHasExternalVolumes reports whether template has any external
 // volume.
 func templateHasExternalVolumes(template *ateapi.ActorTemplate) bool {
 	for _, vol := range template.GetVolumes() {
-		if vol.GetExternal().GetTemplate() != nil {
+		if vol.GetExternal() != nil {
 			return true
 		}
 	}
 	return false
+}
+
+// isGoldenActor reports whether actor is the golden actor of template, which
+// is named after the template's UID.
+func isGoldenActor(actor *ateapi.Actor, template *ateapi.ActorTemplate) bool {
+	return template.GetMetadata().GetUid() != "" &&
+		actor.GetMetadata().GetName() == template.GetMetadata().GetUid() &&
+		actor.GetMetadata().GetAtespace() == template.GetMetadata().GetAtespace()
 }
 
 // externalVolumeClassGetter reads ExternalVolumeClass and CsiDriver resources
@@ -131,9 +157,11 @@ func resolveVolumeClass(ctx context.Context, classes externalVolumeClassGetter, 
 }
 
 // initialExternalVolumes constructs the actor's volume objects before volume
-// creation. A volume references no ExternalVolume until the actor first
-// resumes.
-func initialExternalVolumes(ctx context.Context, classes externalVolumeClassGetter, template *ateapi.ActorTemplate) ([]*ateapi.ActorExternalVolume, error) {
+// creation. A volume provisioned from a template references no ExternalVolume
+// until the actor first resumes. A golden actor gets no entry for an
+// ExternalVolume the template references, and mounts an empty directory in its
+// place.
+func initialExternalVolumes(ctx context.Context, classes externalVolumeClassGetter, template *ateapi.ActorTemplate, golden bool) ([]*ateapi.ActorExternalVolume, error) {
 	if template == nil {
 		return nil, apierror.InvalidArgument("template is required")
 	}
@@ -145,8 +173,26 @@ func initialExternalVolumes(ctx context.Context, classes externalVolumeClassGett
 			}
 			volumes = append(volumes, &ateapi.ActorExternalVolume{Name: vol.GetName()})
 		}
+		if ref := vol.GetExternal().GetExternalVolume(); ref != nil && !golden {
+			volumes = append(volumes, &ateapi.ActorExternalVolume{Name: vol.GetName(), ExternalVolume: proto.CloneOf(ref)})
+		}
 	}
 	return volumes, nil
+}
+
+// checkVolumeShared returns PermissionDenied unless the volume is in atespace
+// or its reference policy shares it with atespace.
+func checkVolumeShared(ctx context.Context, grants interface {
+	ExternalVolumeSharedWith(ctx context.Context, volumeRef resources.ExternalVolumeRef, atespace string) (bool, error)
+}, volumeRef resources.ExternalVolumeRef, atespace string) error {
+	shared, err := grants.ExternalVolumeSharedWith(ctx, volumeRef, atespace)
+	if err != nil {
+		return fmt.Errorf("while reading the reference policy of ExternalVolume %s: %w", volumeRef, err)
+	}
+	if !shared {
+		return apierror.PermissionDenied("ExternalVolume %s is not shared with atespace %q", volumeRef, atespace)
+	}
+	return nil
 }
 
 // resolveActorVolumes reads the ExternalVolume of each of the actor's external
@@ -161,11 +207,13 @@ func resolveActorVolumes(ctx context.Context, volumeStore externalVolumeGetter, 
 	for _, vol := range vols {
 		v := actorVolume{name: vol.GetName()}
 		if ref := vol.GetExternalVolume(); ref != nil {
-			record, err := volumeStore.GetExternalVolume(ctx, resources.ExternalVolumeRefFromObjectRef(ref))
+			v.ref = resources.ExternalVolumeRefFromObjectRef(ref)
+			record, err := volumeStore.GetExternalVolume(ctx, v.ref)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return nil, fmt.Errorf("while reading ExternalVolume %s/%s: %w", ref.GetAtespace(), ref.GetName(), err)
 			}
 			v.csi = record.GetStatus().GetCsi()
+			v.mode = record.GetStatus().GetAccessMode()
 		}
 		resolved = append(resolved, v)
 	}
@@ -252,17 +300,24 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 				break
 			}
 		}
-		if specVol == nil || specVol.GetExternal().GetTemplate() == nil {
+		if specVol == nil || specVol.GetExternal() == nil {
 			return nil, apierror.NotFound("volume %q not found in template", volName)
 		}
 
 		volumeRef := resources.ExternalVolumeRefFromObjectRef(vol.GetExternalVolume())
 		record, err := volumeStore.GetExternalVolume(ctx, volumeRef)
+		if specVol.GetExternal().GetTemplate() == nil {
+			// The template references the volume, so another actor
+			// provisions it.
+			if errors.Is(err, store.ErrNotFound) || (err == nil && record.GetStatus().GetCsi() == nil) {
+				return nil, apierror.FailedPrecondition("ExternalVolume %s is not provisioned", volumeRef)
+			}
+		}
 		if err != nil {
 			return nil, apierror.Internal("while reading ExternalVolume %s: %v", volumeRef, err)
 		}
 		if csi := record.GetStatus().GetCsi(); csi != nil {
-			resolved = append(resolved, actorVolume{name: volName, csi: csi})
+			resolved = append(resolved, actorVolume{name: volName, ref: volumeRef, csi: csi, mode: record.GetStatus().GetAccessMode()})
 			continue
 		}
 
@@ -305,7 +360,7 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 		if err != nil {
 			return nil, apierror.Internal("while recording the volume on ExternalVolume %s: %v", volumeRef, err)
 		}
-		resolved = append(resolved, actorVolume{name: volName, csi: csi})
+		resolved = append(resolved, actorVolume{name: volName, ref: volumeRef, csi: csi})
 	}
 	return resolved, nil
 }
@@ -335,15 +390,23 @@ func provisionedExternalVolumeName(actorUID, volumeName string) string {
 	return prefix + "-" + suffix
 }
 
-// deleteActorVolumes deletes the actor's external volumes, each followed by
-// the ExternalVolume that records it. A volume whose record is already gone,
-// or was never written, has nothing left to delete.
+// deleteActorVolumes deletes the actor's refs to its external volumes, then
+// each managed volume no other actor references, followed by the
+// ExternalVolume that records it. An unmanaged volume is left alone. A volume
+// whose record is already gone, or was never written, has nothing left to
+// delete.
 //
 // template is nil when the actor's template is gone.
+//
+// TODO(#1637): an actor created between the ref check and the storage delete
+// can reference a managed volume as it is deleted.
 func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, classes externalVolumeClassGetter, volumeStore externalVolumeStore, actor *ateapi.Actor, template *ateapi.ActorTemplate) error {
 	actorUID := actor.GetMetadata().GetUid()
 	if actorUID == "" {
 		return errors.New("actorUID is required")
+	}
+	if err := volumeStore.DeleteActorVolumeRefs(ctx, resources.ActorRefFromActor(actor), actorUID); err != nil {
+		return fmt.Errorf("failed to delete the actor's external volume refs: %w", err)
 	}
 	var errs []error
 	for _, vol := range actor.GetStatus().GetExternalVolumes() {
@@ -359,6 +422,17 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, clas
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to read ExternalVolume %s: %w", volumeRef, err))
+			continue
+		}
+		if record.GetStatus().GetManagementMode() == ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_UNMANAGED {
+			continue
+		}
+		refs, err := volumeStore.ListVolumeRefs(ctx, volumeRef)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to list the refs of ExternalVolume %s: %w", volumeRef, err))
+			continue
+		}
+		if len(refs) > 0 {
 			continue
 		}
 
@@ -452,14 +526,155 @@ func actorVolumeID(actorUID string, volumeName string) string {
 	return fmt.Sprintf("substrate-%s-%s", actorUID, volumeName)
 }
 
-// detachActorVolumes detaches all mounted external volumes for an actor from its assigned node.
-func detachActorVolumes(ctx context.Context, registry VolumePluginRegistry, actor *ateapi.Actor, volumes []actorVolume, template *ateapi.ActorTemplate, action string) error {
-	node := actor.GetStatus().GetAssignedNode()
-	if node == "" {
-		slog.WarnContext(ctx, fmt.Sprintf("Actor has no assigned node during %s, skipping detach volumes", action), slog.String("actor_id", actor.GetMetadata().GetName()))
+// volumeNodeLeaseKey names the lease held around the attach and detach calls
+// of a volume on a node.
+func volumeNodeLeaseKey(volumeRef resources.ExternalVolumeRef, node string) string {
+	return "lease:external-volume:" + volumeRef.Atespace + ":" + volumeRef.Name + ":" + node
+}
+
+// volumeNodeLeaseWait bounds how long an attach or detach waits for another
+// actor's attach or detach of the same volume on the same node.
+const volumeNodeLeaseWait = 30 * time.Second
+
+// acquireVolumeNodeLease takes the lease held around the attach and detach
+// calls of volumeRef on node, waiting for a concurrent holder to finish.
+func acquireVolumeNodeLease(ctx context.Context, holder leaseHolder, volumeRef resources.ExternalVolumeRef, node string) (context.Context, *store.Lease, error) {
+	var leaseCtx context.Context
+	var lease *store.Lease
+	err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, volumeNodeLeaseWait, true, func(context.Context) (bool, error) {
+		// The lease context outlives the poll, so it derives from ctx.
+		var err error
+		leaseCtx, lease, err = acquireLease(ctx, holder, volumeNodeLeaseKey(volumeRef, node), "ExternalVolume")
+		if apierror.Code(err) == codes.Aborted {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if wait.Interrupted(err) {
+		return nil, nil, apierror.Aborted("another operation is attaching or detaching ExternalVolume %s on node %q", volumeRef, node)
+	}
+	return leaseCtx, lease, err
+}
+
+// attachActorVolume attaches vol to node for the actor and returns the
+// driver's attachment metadata. If another actor already has the volume
+// attached on the node, the call to the driver only reads that metadata back.
+// Otherwise it runs under the volume's lease on the node, after any detach an
+// earlier holder left unfinished.
+func attachActorVolume(ctx context.Context, registry VolumePluginRegistry, refs volumeAttachStore, actor *ateapi.Actor, vol actorVolume, node string) (map[string]string, error) {
+	actorUID := actor.GetMetadata().GetUid()
+	shared, err := refs.BeginVolumeAttach(ctx, vol.ref, actorUID, node)
+	if errors.Is(err, store.ErrFailedPrecondition) {
+		// An earlier resume attached the volume to another node.
+		if err = detachActorVolume(ctx, registry, refs, actor, vol); err == nil {
+			shared, err = refs.BeginVolumeAttach(ctx, vol.ref, actorUID, node)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to record the attachment of volume %q to node %q: %w", vol.csi.GetVolumeId(), node, err)
+	}
+	if !shared {
+		leaseCtx, lease, err := acquireVolumeNodeLease(ctx, refs, vol.ref, node)
+		if err != nil {
+			return nil, err
+		}
+		defer lease.Close()
+		ctx = leaseCtx
+		if err := finishVolumeDetach(ctx, registry, refs, vol, node); err != nil {
+			return nil, err
+		}
+	}
+	plugin, release, err := registry.GetPlugin(ctx, vol.csi.GetDriverName())
+	if err != nil {
+		return nil, fmt.Errorf("failed to get volume plugin for %q: %w", vol.csi.GetDriverName(), err)
+	}
+	resp, err := callAttachVolume(ctx, plugin, release, volume.AttachVolumeRequest{
+		VolumeID:     vol.csi.GetVolumeId(),
+		Node:         node,
+		MountOptions: vol.csi.GetMountOptions(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to attach volume %q to node %q: %w", vol.csi.GetVolumeId(), node, err)
+	}
+	if !shared {
+		if err := refs.FinishVolumeAttach(ctx, vol.ref, actorUID, node); err != nil {
+			return nil, fmt.Errorf("failed to record the attachment of volume %q to node %q: %w", vol.csi.GetVolumeId(), node, err)
+		}
+	}
+	return resp.PublishContext, nil
+}
+
+// finishVolumeDetach detaches vol from node if a ref is detaching it there,
+// and clears those refs. An attach that held the lease in between may already
+// have done so. The caller holds the volume's lease on the node.
+func finishVolumeDetach(ctx context.Context, registry VolumePluginRegistry, refs volumeAttachStore, vol actorVolume, node string) error {
+	all, err := refs.ListVolumeRefs(ctx, vol.ref)
+	if err != nil {
+		return fmt.Errorf("failed to list the refs of ExternalVolume %s: %w", vol.ref, err)
+	}
+	if !slices.ContainsFunc(all, func(ref store.ActorVolumeRef) bool {
+		return ref.NodeName == node && ref.AttachState == store.VolumeDetaching
+	}) {
 		return nil
 	}
+	if err := unpublishVolume(ctx, registry, vol, node); err != nil {
+		return err
+	}
+	if err := refs.ClearDetachingVolumeRefs(ctx, vol.ref, node); err != nil {
+		return fmt.Errorf("failed to record the detachment of volume %q from node %q: %w", vol.csi.GetVolumeId(), node, err)
+	}
+	return nil
+}
 
+// unpublishVolume detaches vol from node. A volume the driver no longer knows
+// counts as detached.
+func unpublishVolume(ctx context.Context, registry VolumePluginRegistry, vol actorVolume, node string) error {
+	volID := vol.csi.GetVolumeId()
+	slog.InfoContext(ctx, "Detaching volume from node", slog.String("volume_id", volID), slog.String("node", node))
+	plugin, release, err := registry.GetPlugin(ctx, vol.csi.GetDriverName())
+	if err != nil {
+		return fmt.Errorf("failed to get volume plugin for %q: %w", vol.csi.GetDriverName(), err)
+	}
+	if err := callDetachVolume(ctx, plugin, release, volID, node); err != nil {
+		if status.Code(err) != codes.NotFound {
+			return fmt.Errorf("failed to detach volume %q from node %q: %w", volID, node, err)
+		}
+		slog.WarnContext(ctx, "Volume not found during detach, assuming already detached", slog.String("volume_id", volID), slog.String("node", node))
+	}
+	return nil
+}
+
+// detachActorVolume detaches vol from the node the actor's ref names, unless
+// another actor still has it attached there. It does nothing when the ref
+// names no node.
+//
+// An actor resumed before refs existed has none. Its volume is detached from
+// the actor's assigned node, as it was attached for that actor alone.
+func detachActorVolume(ctx context.Context, registry VolumePluginRegistry, refs volumeAttachStore, actor *ateapi.Actor, vol actorVolume) error {
+	node, last, err := refs.BeginVolumeDetach(ctx, vol.ref, actor.GetMetadata().GetUid())
+	if errors.Is(err, store.ErrNotFound) {
+		if node := actor.GetStatus().GetAssignedNode(); node != "" {
+			return unpublishVolume(ctx, registry, vol, node)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to record the detachment of volume %q: %w", vol.csi.GetVolumeId(), err)
+	}
+	if node == "" || !last {
+		return nil
+	}
+	leaseCtx, lease, err := acquireVolumeNodeLease(ctx, refs, vol.ref, node)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	return finishVolumeDetach(leaseCtx, registry, refs, vol, node)
+}
+
+// detachActorVolumes detaches the actor's external volumes from the nodes its
+// refs name. Only a mounted volume is ever attached.
+func detachActorVolumes(ctx context.Context, registry VolumePluginRegistry, refs volumeAttachStore, actor *ateapi.Actor, volumes []actorVolume, template *ateapi.ActorTemplate) error {
 	// If the template is available, only detach volumes that are actively mounted
 	// in the template's containers. If the template is missing/deleted, fall back to
 	// attempting detachment for all external volumes recorded on the actor so we do
@@ -477,19 +692,8 @@ func detachActorVolumes(ctx context.Context, registry VolumePluginRegistry, acto
 			slog.WarnContext(ctx, "Volume is not provisioned, skipping detach", slog.String("volume_name", vol.name), slog.String("actor_id", actor.GetMetadata().GetName()))
 			continue
 		}
-		volID := vol.csi.GetVolumeId()
-		slog.InfoContext(ctx, "Detaching volume from node", slog.String("volume_id", volID), slog.String("node", node))
-		plugin, release, err := registry.GetPlugin(ctx, vol.csi.GetDriverName())
-		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to get volume plugin for %q: %w", vol.csi.GetDriverName(), err))
-			continue
-		}
-		if err := callDetachVolume(ctx, plugin, release, volID, node); err != nil {
-			if status.Code(err) == codes.NotFound {
-				slog.WarnContext(ctx, "Volume not found during detach, assuming already detached", slog.String("volume_id", volID), slog.String("node", node))
-				continue
-			}
-			errs = append(errs, fmt.Errorf("failed to detach volume %q from node %q: %w", volID, node, err))
+		if err := detachActorVolume(ctx, registry, refs, actor, vol); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)

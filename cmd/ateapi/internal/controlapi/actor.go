@@ -97,7 +97,7 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 		// NOTE: whether the ExternalVolumes gate is enabled or not, we do not
 		// support cloning from a tag that has external volumes.
 		for _, volume := range template.GetVolumes() {
-			if volume.GetExternal().GetTemplate() != nil {
+			if volume.GetExternal() != nil {
 				// TODO: Permit cloning after CSI volume snapshots are supported.
 				return nil, apierror.FailedPrecondition("Tag cloning does not support ActorTemplates with external volumes")
 			}
@@ -126,8 +126,23 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 			}
 			return nil, resources.ToAPIError(errs)
 		}
-		if initVols, err = initialExternalVolumes(ctx, s, template); err != nil {
+		if initVols, err = initialExternalVolumes(ctx, s, template, isGoldenActor(inActor, template)); err != nil {
 			return nil, err
+		}
+		for _, vol := range initVols {
+			if vol.GetExternalVolume() == nil {
+				continue
+			}
+			volumeRef := resources.ExternalVolumeRefFromObjectRef(vol.GetExternalVolume())
+			if err := checkVolumeShared(ctx, s.store, volumeRef, inActor.GetMetadata().GetAtespace()); err != nil {
+				return nil, err
+			}
+			if _, err := s.store.GetExternalVolume(ctx, volumeRef); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return nil, apierror.FailedPrecondition("ExternalVolume %s not found", volumeRef).WithCause(err)
+				}
+				return nil, fmt.Errorf("while reading ExternalVolume %s: %w", volumeRef, err)
+			}
 		}
 	}
 
@@ -163,7 +178,8 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 			return nil, apierror.AlreadyExists("Actor %s already exists", name).WithCause(err)
 		}
 		if errors.Is(err, store.ErrFailedPrecondition) {
-			return nil, apierror.FailedPrecondition("Atespace %s not found", atespace).WithCause(err)
+			// An ExternalVolume deleted since the check above also lands here.
+			return nil, apierror.FailedPrecondition("Atespace %s or an ExternalVolume the template references was not found", atespace).WithCause(err)
 		}
 		return nil, fmt.Errorf("while recording actor: %w", err)
 	}

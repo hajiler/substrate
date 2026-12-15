@@ -69,6 +69,9 @@ type global
     define can_create_csi_driver: owner
     define can_list_csi_drivers: viewer
     define can_create_external_volume_class: owner
+    # A storage backend does not know Substrate users, so only a global owner
+    # may import a volume by its ID.
+    define can_import_external_volume: owner
     define can_list_external_volume_classes: viewer
 
     # --- Policy Governance ---
@@ -155,13 +158,13 @@ type tag
     # Create actors from this tag (CreateActor source_tag).
     define can_use_tag: editor from parent_atespace
 
-# A record of a storage volume, owned by its atespace. Read-only: the server
-# creates and deletes it.
+# A record of a storage volume, owned by its atespace.
 type external_volume
   relations
     define parent_atespace: [atespace]
 
     define can_get: viewer from parent_atespace
+    define can_delete: owner from parent_atespace
 
     # Reference policy: one per volume, so its permissions live on the volume.
     # Sharing a volume outside its atespace needs the atespace owner.

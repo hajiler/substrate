@@ -26,6 +26,10 @@ func (s *ServiceImpl) CreateExternalVolumeReferencePolicy(ctx context.Context, v
 	return s.store.CreateExternalVolumeReferencePolicy(ctx, volumeRef, policy)
 }
 
+func (s *ServiceImpl) ExternalVolumeSharedWith(ctx context.Context, volumeRef resources.ExternalVolumeRef, atespace string) (bool, error) {
+	return s.store.ExternalVolumeSharedWith(ctx, volumeRef, atespace)
+}
+
 func (s *ServiceImpl) GetExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef) (*ateapi.ReferencePolicy, error) {
 	return s.store.GetExternalVolumeReferencePolicy(ctx, volumeRef)
 }

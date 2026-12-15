@@ -253,10 +253,7 @@ func TestRevertAndDelete_AssignedNodeGone(t *testing.T) {
 					t.Fatalf("get seeded actor: %v", err)
 				}
 				if tc.volume {
-					record := externalVolumeRecord(provisionedExternalVolumeName(actor.GetMetadata().GetUid(), "vol1"), "mock", "storage-vol-1", nil)
-					if _, err := st.CreateExternalVolume(ctx, record); err != nil {
-						t.Fatalf("create ExternalVolume: %v", err)
-					}
+					referenceVolumes(t, ctx, st, actor, "node-1", provisionedVolume("vol1", "mock", "storage-vol-1"))
 				}
 				mustUpdateActorStatus(t, ctx, st, actor, func(s *ateapi.ActorStatus) {
 					s.AssignedNode = "node-1"
