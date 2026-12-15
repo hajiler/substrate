@@ -1992,6 +1992,168 @@ func runExternalVolumeContractTests(t *testing.T, setup func(t *testing.T) store
 			t.Errorf("global ListExternalVolumes returned %d volumes, want 6", len(global))
 		}
 	})
+
+	// An actor's ref blocks deleting the volume. An exclusive claim fails
+	// while another actor's ref is active, and a shared one does not.
+	t.Run("ActorVolumeRef_Claim", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		volume := storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		first := storeVolumeRefActor(t, s, "first", volumeRef)
+		second := storeVolumeRefActor(t, s, "second", volumeRef)
+
+		if _, err := s.DeleteExternalVolume(ctx, volumeRef, store.PreconditionFrom(volume)); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("DeleteExternalVolume with refs = %v, want ErrFailedPrecondition", err)
+		}
+		if err := s.ClaimActorVolumeRef(ctx, volumeRef, first.GetMetadata().GetUid(), true); err != nil {
+			t.Fatalf("ClaimActorVolumeRef(first, exclusive) failed: %v", err)
+		}
+		if err := s.ClaimActorVolumeRef(ctx, volumeRef, first.GetMetadata().GetUid(), true); err != nil {
+			t.Errorf("ClaimActorVolumeRef(first, exclusive) again failed: %v", err)
+		}
+		if err := s.ClaimActorVolumeRef(ctx, volumeRef, second.GetMetadata().GetUid(), true); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("ClaimActorVolumeRef(second, exclusive) while first is active = %v, want ErrFailedPrecondition", err)
+		}
+		if err := s.ClaimActorVolumeRef(ctx, volumeRef, second.GetMetadata().GetUid(), false); err != nil {
+			t.Errorf("ClaimActorVolumeRef(second, shared) failed: %v", err)
+		}
+		for _, actor := range []*ateapi.Actor{first, second} {
+			if err := s.ReleaseActorVolumeRefs(ctx, resources.ActorRefFromActor(actor), actor.GetMetadata().GetUid()); err != nil {
+				t.Fatalf("ReleaseActorVolumeRefs(%s) failed: %v", actor.GetMetadata().GetName(), err)
+			}
+		}
+		if err := s.ClaimActorVolumeRef(ctx, volumeRef, second.GetMetadata().GetUid(), true); err != nil {
+			t.Errorf("ClaimActorVolumeRef(second, exclusive) after release failed: %v", err)
+		}
+
+		for _, actor := range []*ateapi.Actor{first, second} {
+			if _, err := s.DeleteActor(ctx, resources.ActorRefFromActor(actor), store.Precondition{}); err == nil {
+				t.Errorf("DeleteActor(%s) with a ref succeeded, want an error", actor.GetMetadata().GetName())
+			}
+			if err := s.DeleteActorVolumeRefs(ctx, resources.ActorRefFromActor(actor), actor.GetMetadata().GetUid()); err != nil {
+				t.Fatalf("DeleteActorVolumeRefs(%s) failed: %v", actor.GetMetadata().GetName(), err)
+			}
+		}
+		if _, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{}); err != nil {
+			t.Errorf("DeleteExternalVolume without refs failed: %v", err)
+		}
+	})
+
+	// Two actors attach a volume on one node. The first to detach is not the
+	// last holder. The second is, and stays detaching until the refs are
+	// cleared.
+	t.Run("ActorVolumeRef_AttachDetach", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		first := storeVolumeRefActor(t, s, "first", volumeRef).GetMetadata().GetUid()
+		second := storeVolumeRefActor(t, s, "second", volumeRef).GetMetadata().GetUid()
+
+		if shared, err := s.BeginVolumeAttach(ctx, volumeRef, first, "node-1"); err != nil || shared {
+			t.Fatalf("BeginVolumeAttach(first) = %v, %v, want not shared", shared, err)
+		}
+		if shared, err := s.BeginVolumeAttach(ctx, volumeRef, second, "node-1"); err != nil || shared {
+			t.Fatalf("BeginVolumeAttach(second) while first is attaching = %v, %v, want not shared", shared, err)
+		}
+		if err := s.FinishVolumeAttach(ctx, volumeRef, first, "node-1"); err != nil {
+			t.Fatalf("FinishVolumeAttach(first) failed: %v", err)
+		}
+		if shared, err := s.BeginVolumeAttach(ctx, volumeRef, second, "node-1"); err != nil || !shared {
+			t.Fatalf("BeginVolumeAttach(second) while first is attached = %v, %v, want shared", shared, err)
+		}
+		if _, err := s.BeginVolumeAttach(ctx, volumeRef, second, "node-2"); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("BeginVolumeAttach(second) on another node = %v, want ErrFailedPrecondition", err)
+		}
+		if err := s.ReleaseActorVolumeRefs(ctx, resources.ActorRef{Atespace: "team-a", Name: "first"}, first); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("ReleaseActorVolumeRefs while attached = %v, want ErrFailedPrecondition", err)
+		}
+
+		if node, last, err := s.BeginVolumeDetach(ctx, volumeRef, first); err != nil || node != "node-1" || last {
+			t.Fatalf("BeginVolumeDetach(first) = %q, %v, %v, want node-1 and not last", node, last, err)
+		}
+		if node, last, err := s.BeginVolumeDetach(ctx, volumeRef, second); err != nil || node != "node-1" || !last {
+			t.Fatalf("BeginVolumeDetach(second) = %q, %v, %v, want node-1 and last", node, last, err)
+		}
+		refs, err := s.ListVolumeRefs(ctx, volumeRef)
+		if err != nil {
+			t.Fatalf("ListVolumeRefs failed: %v", err)
+		}
+		states := map[string]store.VolumeAttachState{}
+		for _, ref := range refs {
+			states[ref.Actor.Name] = ref.AttachState
+		}
+		if diff := cmp.Diff(map[string]store.VolumeAttachState{"first": "", "second": store.VolumeDetaching}, states); diff != "" {
+			t.Errorf("attach states after both detach (-want +got):\n%s", diff)
+		}
+		if err := s.ClearDetachingVolumeRefs(ctx, volumeRef, "node-1"); err != nil {
+			t.Fatalf("ClearDetachingVolumeRefs failed: %v", err)
+		}
+		if node, _, err := s.BeginVolumeDetach(ctx, volumeRef, second); err != nil || node != "" {
+			t.Errorf("BeginVolumeDetach(second) after the clear = %q, %v, want no node", node, err)
+		}
+	})
+
+	// A storage volume is recorded by at most one unmanaged ExternalVolume
+	// across atespaces, and can be imported again once that one is deleted.
+	t.Run("ExternalVolume_ImportedOnce", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		mustCreateAtespace(t, s, "team-b")
+		imported := func(atespace, name string) *ateapi.ExternalVolume {
+			volume := newTestExternalVolume(atespace, name)
+			volume.Status.Csi.VolumeId = "shared-disk"
+			volume.Status.ManagementMode = ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_UNMANAGED
+			return volume
+		}
+		storeExternalVolume(t, s, imported("team-a", "one"))
+		if _, err := s.CreateExternalVolume(ctx, imported("team-b", "two")); !errors.Is(err, store.ErrVolumeAlreadyImported) {
+			t.Fatalf("CreateExternalVolume of an imported storage volume = %v, want ErrVolumeAlreadyImported", err)
+		}
+		if _, err := s.DeleteExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "one"}, store.Precondition{}); err != nil {
+			t.Fatalf("DeleteExternalVolume failed: %v", err)
+		}
+		storeExternalVolume(t, s, imported("team-b", "two"))
+	})
+
+	// A volume is shared with its own atespace and the ones its reference
+	// policy lists.
+	t.Run("ExternalVolumeSharedWith", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		if _, err := s.CreateExternalVolumeReferencePolicy(ctx, volumeRef, newTestReferencePolicy("team-a", "team-b")); err != nil {
+			t.Fatalf("CreateExternalVolumeReferencePolicy failed: %v", err)
+		}
+		for atespace, want := range map[string]bool{"team-a": true, "team-b": true, "team-c": false} {
+			if got, err := s.ExternalVolumeSharedWith(ctx, volumeRef, atespace); err != nil || got != want {
+				t.Errorf("ExternalVolumeSharedWith(%s) = %v, %v, want %v", atespace, got, err, want)
+			}
+		}
+	})
+}
+
+// storeVolumeRefActor stores an actor in team-a whose status references
+// volumeRef, which gives it a ref to the volume.
+func storeVolumeRefActor(t *testing.T, s store.Interface, name string, volumeRef resources.ExternalVolumeRef) *ateapi.Actor {
+	t.Helper()
+	actor, err := s.CreateActor(context.Background(), &ateapi.Actor{
+		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: name},
+		Status: &ateapi.ActorStatus{
+			State:           ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			ExternalVolumes: []*ateapi.ActorExternalVolume{{Name: "data", ExternalVolume: volumeRef.ToObjectRef()}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateActor(%q) failed: %v", name, err)
+	}
+	return actor
 }
 
 func newTestReferencePolicy(atespace string, consumers ...string) *ateapi.ReferencePolicy {

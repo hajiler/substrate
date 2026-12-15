@@ -164,7 +164,13 @@ func (p *Persistence) CreateExternalVolume(ctx context.Context, volume *ateapi.E
 		return nil, fmt.Errorf("marshaling external volume: %w", err)
 	}
 
-	_, err = p.pool.Exec(ctx, `
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("beginning external volume create: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
+
+	_, err = tx.Exec(ctx, `
 		INSERT INTO external_volumes (atespace, name, uid, version, proto)
 		VALUES ($1, $2, $3, $4, $5)`, atespace, name,
 		dbVolume.GetMetadata().GetUid(), dbVolume.GetMetadata().GetVersion(), protoBytes)
@@ -181,6 +187,20 @@ func (p *Persistence) CreateExternalVolume(ctx context.Context, volume *ateapi.E
 			}
 		}
 		return nil, fmt.Errorf("inserting external volume %s/%s: %w", atespace, name, err)
+	}
+	if csi := dbVolume.GetStatus().GetCsi(); csi != nil && dbVolume.GetStatus().GetManagementMode() == ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_UNMANAGED {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO imported_external_volumes (driver_name, volume_id, volume_atespace, volume_name)
+			VALUES ($1, $2, $3, $4)`, csi.GetDriverName(), csi.GetVolumeId(), atespace, name)
+		if isUniqueViolation(err) {
+			return nil, store.ErrVolumeAlreadyImported
+		}
+		if err != nil {
+			return nil, fmt.Errorf("recording imported volume of %s/%s: %w", atespace, name, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("committing external volume create %s/%s: %w", atespace, name, err)
 	}
 	return dbVolume, nil
 }
@@ -263,6 +283,10 @@ func (p *Persistence) DeleteExternalVolume(ctx context.Context, volumeRef resour
 		var version int64
 		err := p.pool.QueryRow(ctx, `SELECT uid, version FROM external_volumes WHERE atespace = $1 AND name = $2`, atespace, name).Scan(&uid, &version)
 		return nil, mapDeleteError(err, uid, version, precondition)
+	}
+	// Only external_volume_refs restricts the delete.
+	if isForeignKeyViolation(err) {
+		return nil, fmt.Errorf("%w: an actor references external volume %s/%s", store.ErrFailedPrecondition, atespace, name)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("deleting external volume %s/%s: %w", atespace, name, err)

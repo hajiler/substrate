@@ -49,6 +49,9 @@ var (
 	// missing Actor.
 	ErrWorkerNotFound = errors.New("persistence: worker not found")
 
+	// ErrVolumeAlreadyImported indicates that an unmanaged ExternalVolume
+	// already records the storage volume.
+	ErrVolumeAlreadyImported = errors.New("persistence: storage volume already imported")
 	// ErrLeaseConflict indicates that a distributed lease is already held by another client.
 	ErrLeaseConflict = errors.New("persistence: lease conflict")
 
@@ -185,8 +188,9 @@ type Interface interface {
 
 	// Stores a new external volume and returns the stored resource with
 	// server-assigned metadata. The input is not mutated. Returns
-	// ErrAlreadyExists if the name is taken, or ErrFailedPrecondition if the
-	// atespace does not exist.
+	// ErrAlreadyExists if the name is taken, ErrVolumeAlreadyImported if
+	// another unmanaged volume records the same driver and volume ID, or
+	// ErrFailedPrecondition if the atespace does not exist.
 	CreateExternalVolume(ctx context.Context, volume *ateapi.ExternalVolume) (*ateapi.ExternalVolume, error)
 
 	// Fetches an external volume by reference. Returns ErrNotFound if missing.
@@ -202,10 +206,63 @@ type Interface interface {
 	UpdateExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition, mutate func(toUpdate *ateapi.ExternalVolume) error) (*ateapi.ExternalVolume, error)
 
 	// Deletes an external volume record and returns it. Returns ErrNotFound if
-	// missing, and ErrUIDConflict or ErrVersionConflict when precondition does
-	// not match the stored record. The volume's reference policy is deleted
-	// with it. The storage the record names is left alone.
+	// missing, ErrUIDConflict or ErrVersionConflict when precondition does
+	// not match the stored record, and ErrFailedPrecondition while an actor
+	// references it. The volume's reference policy is deleted with it. The
+	// storage the record names is left alone.
 	DeleteExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition) (*ateapi.ExternalVolume, error)
+
+	// CreateActorVolumeRef records, as inactive and unattached, that the actor
+	// references the external volume. An existing ref is left as it is.
+	// Returns ErrFailedPrecondition if the volume or the actor does not exist.
+	// CreateActor does the same for every volume the new actor's status
+	// references.
+	CreateActorVolumeRef(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorRef resources.ActorRef, actorUID string) error
+
+	// ListVolumeRefs returns the refs of every actor that references the
+	// external volume.
+	ListVolumeRefs(ctx context.Context, volumeRef resources.ExternalVolumeRef) ([]ActorVolumeRef, error)
+
+	// ExternalVolumeSharedWith reports whether the volume's reference policy
+	// shares it with atespace. The volume's own atespace needs no policy.
+	ExternalVolumeSharedWith(ctx context.Context, volumeRef resources.ExternalVolumeRef, atespace string) (bool, error)
+
+	// ClaimActorVolumeRef marks the actor's ref active. With exclusive set it
+	// locks the volume and returns ErrFailedPrecondition if another actor's
+	// ref is active. Returns ErrNotFound if the actor has no ref.
+	ClaimActorVolumeRef(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID string, exclusive bool) error
+
+	// ReleaseActorVolumeRefs marks every ref of the actor inactive. Returns
+	// ErrFailedPrecondition if one still names a node.
+	ReleaseActorVolumeRefs(ctx context.Context, actorRef resources.ActorRef, actorUID string) error
+
+	// DeleteActorVolumeRefs deletes every ref of the actor. Returns
+	// ErrFailedPrecondition if one still names a node.
+	DeleteActorVolumeRefs(ctx context.Context, actorRef resources.ActorRef, actorUID string) error
+
+	// BeginVolumeAttach records that the volume is being attached to node for
+	// the actor. It reports shared if the volume is already attached there,
+	// for this actor or another, and then marks the actor's ref attached.
+	// Otherwise the ref is attaching until FinishVolumeAttach. Returns
+	// ErrFailedPrecondition if the ref names another node.
+	//
+	// The Begin and Finish calls and ClearDetachingVolumeRefs serialize per
+	// volume and node.
+	BeginVolumeAttach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID, node string) (shared bool, err error)
+
+	// FinishVolumeAttach marks the actor's attaching ref on node attached.
+	FinishVolumeAttach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID, node string) error
+
+	// BeginVolumeDetach returns the node the actor's ref names, or "" if none.
+	// If another actor's ref is attaching or attached on that node, the
+	// actor's ref is cleared and last is false. Otherwise the ref is
+	// detaching until ClearDetachingVolumeRefs and last is true. Returns
+	// ErrNotFound if the actor has no ref.
+	BeginVolumeDetach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID string) (node string, last bool, err error)
+
+	// ClearDetachingVolumeRefs clears the node of every ref detaching the
+	// volume from node. Call it after the volume is detached.
+	ClearDetachingVolumeRefs(ctx context.Context, volumeRef resources.ExternalVolumeRef, node string) error
 
 	// Creates the reference policy of an existing external volume. Returns
 	// ErrAlreadyExists if the volume has one, or ErrFailedPrecondition if the
@@ -584,4 +641,28 @@ type ListResponse[T any] struct {
 // HasNextPage reports whether another page follows this one.
 func (r ListResponse[T]) HasNextPage() bool {
 	return r.NextPageToken != ""
+}
+
+// VolumeAttachState is where an actor's use of an external volume on a node
+// stands.
+type VolumeAttachState string
+
+const (
+	VolumeAttaching VolumeAttachState = "attaching"
+	VolumeAttached  VolumeAttachState = "attached"
+	VolumeDetaching VolumeAttachState = "detaching"
+)
+
+// ActorVolumeRef is one actor's reference to an external volume.
+type ActorVolumeRef struct {
+	Volume   resources.ExternalVolumeRef
+	Actor    resources.ActorRef
+	ActorUID string
+	// Active is set from resume until the actor is suspended again, including
+	// while it is crashed.
+	Active bool
+	// NodeName is the node the volume is attaching to, attached to or
+	// detaching from for this actor. Empty otherwise, as is AttachState.
+	NodeName    string
+	AttachState VolumeAttachState
 }
