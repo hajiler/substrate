@@ -46,11 +46,22 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 		// disabling the gate while in use would be an orphaned volume
 		// attachment, we are NOT checking the ExternalVolumes gate in the
 		// mount/unmount logic.
+		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())
+		if vol.GetEmptyDir() != nil {
+			if err := resetEmptyDir(hostPath); err != nil {
+				return err
+			}
+			if gid, ok := groups[vol.GetName()]; ok {
+				if err := setVolumeGroup(ctx, hostPath, gid); err != nil {
+					return fmt.Errorf("failed to set the group of empty dir %q: %w", hostPath, err)
+				}
+			}
+			continue
+		}
 		ext := vol.GetExternal()
 		if ext == nil {
 			continue
 		}
-		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())
 		if err := os.MkdirAll(hostPath, 0o750); err != nil {
 			return fmt.Errorf("failed to create mount point %q: %w", hostPath, err)
 		}
@@ -65,6 +76,7 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 			VolumeContext:  ext.GetVolumeContext(),
 			PublishContext: ext.GetPublishContext(),
 			MountOptions:   ext.GetMountOptions(),
+			ActorUID:       actorUID,
 		}
 		gid, setGroup := groups[vol.GetName()]
 		if setGroup && plugin.SupportsVolumeMountGroup() {
@@ -86,6 +98,17 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 	return nil
 }
 
+// resetEmptyDir leaves an empty directory at hostPath.
+func resetEmptyDir(hostPath string) error {
+	if err := os.RemoveAll(hostPath); err != nil {
+		return fmt.Errorf("failed to clear empty dir %q: %w", hostPath, err)
+	}
+	if err := os.MkdirAll(hostPath, 0o750); err != nil {
+		return fmt.Errorf("failed to create empty dir %q: %w", hostPath, err)
+	}
+	return nil
+}
+
 // externalVolumeModeBits are the mode bits atelet adds to an external volume's
 // top directory when it sets its group, as Kubernetes fsGroup adds owner and
 // group rwx and setgid. The others bits stay as the driver created them.
@@ -99,7 +122,7 @@ const externalVolumeModeBits = os.ModeSetgid | 0o770
 func externalVolumeGroups(spec *ateletpb.WorkloadSpec, containerSpecs []*ateworkerpb.ContainerSpec) (map[string]uint32, error) {
 	external := make(map[string]bool)
 	for _, vol := range spec.GetVolumes() {
-		if vol.GetExternal() != nil {
+		if vol.GetExternal() != nil || vol.GetEmptyDir() != nil {
 			external[vol.GetName()] = true
 		}
 	}
@@ -183,7 +206,7 @@ func (s *Atelet) unmountExternalVolumes(ctx context.Context, actorUID string, vo
 			errs = append(errs, fmt.Errorf("failed to get volume plugin for %q (volume %q): %w", ext.GetDriverName(), ext.GetStorageVolumeId(), err))
 			continue
 		}
-		if err := plugin.UnmountVolume(ctx, ext.GetStorageVolumeId(), hostPath); err != nil {
+		if err := plugin.UnmountVolume(ctx, volume.UnmountVolumeRequest{VolumeID: ext.GetStorageVolumeId(), TargetPath: hostPath, ActorUID: actorUID}); err != nil {
 			if status.Code(err) == codes.NotFound || errors.Is(err, os.ErrNotExist) {
 				slog.WarnContext(ctx, "Volume not found during unmount, assuming already unmounted", slog.String("volume_id", ext.GetStorageVolumeId()), slog.Any("error", err))
 			} else {
@@ -202,7 +225,7 @@ func (s *Atelet) getPlugin(ctx context.Context, driverName string) (volume.Volum
 		return plugin, nil
 	}
 
-	csiPlugin, err := csi.NewCSINodePlugin(ctx, driverName)
+	csiPlugin, err := csi.NewCSINodePlugin(ctx, driverName, ateletpath.ExternalVolumeHoldersDir)
 	if err != nil {
 		return nil, err
 	}

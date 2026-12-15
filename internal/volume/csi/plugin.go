@@ -61,6 +61,21 @@ type Plugin struct {
 	client           *Client
 	driverName       string
 	stagingDirPrefix string
+	// holdersDirPrefix is the root of the holder markers. Empty on the control
+	// plane, which never mounts.
+	holdersDirPrefix string
+	// isMountPoint reports whether a path is a mount point on this node.
+	isMountPoint func(path string) (bool, error)
+
+	// volumeLocks serializes holder marker updates, stage and unstage per
+	// volume ID. targetLocks serializes publish and unpublish per target path.
+	volumeLocks keyedMutex
+	targetLocks keyedMutex
+
+	// mountingMu guards mounting, the target paths with a mount in flight.
+	// Their markers are kept even though the target is not mounted yet.
+	mountingMu sync.Mutex
+	mounting   map[string]int
 
 	// capsMu guards controllerCaps and nodeCaps. The maps are built by
 	// InitControllerCapabilities and InitNodeCapabilities, and an RPC is
@@ -81,6 +96,8 @@ func NewPlugin(client *Client, driverName string) *Plugin {
 		client:           client,
 		driverName:       driverName,
 		stagingDirPrefix: filepath.Join(nodepath.BasePath, "staging"),
+		isMountPoint:     isMountPoint,
+		mounting:         make(map[string]int),
 	}
 }
 
@@ -415,10 +432,13 @@ func (p *Plugin) SupportsVolumeMountGroup() bool {
 	return p.SupportsNodeCapability(csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP)
 }
 
-// MountVolume maps to CSI Node NodePublishVolume.
-// It also handles NodeStageVolume staging if required by the driver.
+// MountVolume maps to CSI Node NodePublishVolume. It records the actor as a
+// holder of the volume first, and stages the volume if the driver requires it.
 func (p *Plugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest) error {
-	stagingPath, err := p.stageVolume(ctx, req)
+	p.setMounting(req.TargetPath, 1)
+	defer p.setMounting(req.TargetPath, -1)
+
+	stagingPath, err := p.holdAndStage(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -433,10 +453,21 @@ func (p *Plugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest)
 		PublishContext:    req.PublishContext,
 	}
 
+	defer p.targetLocks.lock(req.VolumeID + "\x00" + req.TargetPath)()
 	if _, err := p.client.NodePublishVolume(ctx, csiReq); err != nil {
 		return fmt.Errorf("CSI NodePublishVolume failed: %w", err)
 	}
 	return nil
+}
+
+// holdAndStage writes the actor's holder marker and stages the volume, under
+// the volume's lock.
+func (p *Plugin) holdAndStage(ctx context.Context, req volume.MountVolumeRequest) (string, error) {
+	defer p.volumeLocks.lock(req.VolumeID)()
+	if err := p.addHolder(req.VolumeID, req.ActorUID, req.TargetPath); err != nil {
+		return "", err
+	}
+	return p.stageVolume(ctx, req)
 }
 
 // stageVolume calls NodeStageVolume if the driver supports it. It returns the staging
@@ -474,19 +505,41 @@ func (p *Plugin) stageVolume(ctx context.Context, req volume.MountVolumeRequest)
 	return stagingPath, nil
 }
 
-// UnmountVolume maps to CSI Node NodeUnpublishVolume.
-// It also handles NodeUnstageVolume if staging was used.
-func (p *Plugin) UnmountVolume(ctx context.Context, volumeID string, targetPath string) error {
-	req := &csi.NodeUnpublishVolumeRequest{
-		VolumeId:   volumeID,
-		TargetPath: targetPath,
+// UnmountVolume maps to CSI Node NodeUnpublishVolume. It then drops the
+// actor's holder marker and, if staging was used, calls NodeUnstageVolume once
+// no holder of the volume remains on the node. A volume the driver no longer
+// knows counts as unpublished.
+func (p *Plugin) UnmountVolume(ctx context.Context, req volume.UnmountVolumeRequest) error {
+	if err := p.unpublishVolume(ctx, req); err != nil {
+		return err
 	}
 
-	if _, err := p.client.NodeUnpublishVolume(ctx, req); err != nil {
+	defer p.volumeLocks.lock(req.VolumeID)()
+	held, err := p.removeHolder(ctx, req.VolumeID, req.ActorUID)
+	if err != nil {
+		return err
+	}
+	if held {
+		slog.InfoContext(ctx, "Volume still has holders on this node, skipping unstage", slog.String("volume_id", req.VolumeID))
+		return nil
+	}
+	return p.unstageVolume(ctx, req.VolumeID)
+}
+
+func (p *Plugin) unpublishVolume(ctx context.Context, req volume.UnmountVolumeRequest) error {
+	defer p.targetLocks.lock(req.VolumeID + "\x00" + req.TargetPath)()
+	_, err := p.client.NodeUnpublishVolume(ctx, &csi.NodeUnpublishVolumeRequest{
+		VolumeId:   req.VolumeID,
+		TargetPath: req.TargetPath,
+	})
+	if status.Code(err) == codes.NotFound {
+		slog.WarnContext(ctx, "Volume not found during unpublish, assuming already unpublished", slog.String("volume_id", req.VolumeID))
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("CSI NodeUnpublishVolume failed: %w", err)
 	}
-
-	return p.unstageVolume(ctx, volumeID)
+	return nil
 }
 
 // unstageVolume calls NodeUnstageVolume and removes the staging directory if the
@@ -561,11 +614,24 @@ func mountCapability(volumeMountGroup string, mountFlags []string) *csi.VolumeCa
 
 // NewCSINodePlugin establishes a CSI node client over the kubelet plugin
 // unix socket for driverName and returns a verified Plugin instance.
-func NewCSINodePlugin(ctx context.Context, driverName string) (*Plugin, error) {
+//
+// holdersDir is the root of the holder markers. It must be a directory that
+// only atelet can write. Markers left by an earlier atelet whose target is no
+// longer mounted are removed.
+func NewCSINodePlugin(ctx context.Context, driverName, holdersDir string) (*Plugin, error) {
 	if driverName == "" || driverName == "." || driverName == ".." || strings.ContainsAny(driverName, `/\`) {
 		return nil, fmt.Errorf("invalid CSI driver name %q", driverName)
 	}
-	return dialCSIPlugin(ctx, "unix://"+kubeletPluginSocketPath(driverName), nil, driverName, false)
+	p, err := dialCSIPlugin(ctx, "unix://"+kubeletPluginSocketPath(driverName), nil, driverName, false)
+	if err != nil {
+		return nil, err
+	}
+	p.holdersDirPrefix = holdersDir
+	if err := p.pruneAllHolders(ctx); err != nil {
+		p.Close() //nolint:errcheck // the prune error is the one to report
+		return nil, err
+	}
+	return p, nil
 }
 
 // NewCSIControllerPlugin establishes a CSI controller client from cfg and returns a verified Plugin instance.

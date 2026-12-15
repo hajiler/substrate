@@ -26,6 +26,11 @@ import (
 // AteletBasePath is the owner-only host directory that only atelet mounts.
 const AteletBasePath = "/var/lib/atelet"
 
+// ExternalVolumeHoldersDir holds one marker per actor that has an external
+// volume mounted on this node, as holders/<driver>/<volume ID hash>/<actor
+// UID>. A volume is unstaged when its last marker goes.
+var ExternalVolumeHoldersDir = filepath.Join(AteletBasePath, "holders")
+
 var (
 	// ImageCacheDir is the node-local OCI image layer cache (see
 	// internal/imagecache). It lives under BasePath so the cached layer

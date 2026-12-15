@@ -88,6 +88,19 @@ type MountVolumeRequest struct {
 	// MountOptions are passed to the CSI driver as MountFlags in the
 	// VolumeCapability.
 	MountOptions []string
+	// ActorUID is the actor the volume is mounted for. A node stages a volume
+	// once and unstages it after the last actor holding it unmounts.
+	ActorUID string
+}
+
+// UnmountVolumeRequest describes a volume to unmount from the local node.
+type UnmountVolumeRequest struct {
+	// VolumeID is the ID assigned by the storage system at creation.
+	VolumeID string
+	// TargetPath is the host path the volume was mounted at.
+	TargetPath string
+	// ActorUID is the actor the volume was mounted for.
+	ActorUID string
 }
 
 // CreateSnapshotRequest describes a snapshot to take.
@@ -159,7 +172,7 @@ type VolumePluginControlPlane interface {
 // VolumePluginWorkerPlane abstracts storage operations performed on worker nodes.
 type VolumePluginWorkerPlane interface {
 	MountVolume(ctx context.Context, req MountVolumeRequest) error
-	UnmountVolume(ctx context.Context, volumeID string, targetPath string) error
+	UnmountVolume(ctx context.Context, req UnmountVolumeRequest) error
 	// SupportsVolumeMountGroup reports whether the driver applies
 	// MountVolumeRequest.VolumeMountGroup itself.
 	SupportsVolumeMountGroup() bool

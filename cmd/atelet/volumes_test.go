@@ -66,7 +66,8 @@ func (f *fakeWorkerPlugin) MountVolume(ctx context.Context, req volume.MountVolu
 	return f.mountErr
 }
 
-func (f *fakeWorkerPlugin) UnmountVolume(ctx context.Context, volumeID string, targetPath string) error {
+func (f *fakeWorkerPlugin) UnmountVolume(ctx context.Context, req volume.UnmountVolumeRequest) error {
+	volumeID := req.VolumeID
 	f.unmounted = append(f.unmounted, volumeID)
 	if f.unmountErrs != nil {
 		if err, ok := f.unmountErrs[volumeID]; ok {
