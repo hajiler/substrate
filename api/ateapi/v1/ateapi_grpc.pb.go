@@ -53,6 +53,8 @@ const (
 	Control_DeleteTag_FullMethodName                           = "/substrate.ateapi.v1.Control/DeleteTag"
 	Control_GetExternalVolume_FullMethodName                   = "/substrate.ateapi.v1.Control/GetExternalVolume"
 	Control_ListExternalVolumes_FullMethodName                 = "/substrate.ateapi.v1.Control/ListExternalVolumes"
+	Control_ImportExternalVolume_FullMethodName                = "/substrate.ateapi.v1.Control/ImportExternalVolume"
+	Control_DeleteExternalVolume_FullMethodName                = "/substrate.ateapi.v1.Control/DeleteExternalVolume"
 	Control_ListUsableExternalVolumes_FullMethodName           = "/substrate.ateapi.v1.Control/ListUsableExternalVolumes"
 	Control_GetExternalVolumeReferencePolicy_FullMethodName    = "/substrate.ateapi.v1.Control/GetExternalVolumeReferencePolicy"
 	Control_CreateExternalVolumeReferencePolicy_FullMethodName = "/substrate.ateapi.v1.Control/CreateExternalVolumeReferencePolicy"
@@ -159,6 +161,14 @@ type ControlClient interface {
 	GetExternalVolume(ctx context.Context, in *GetExternalVolumeRequest, opts ...grpc.CallOption) (*ExternalVolume, error)
 	// List ExternalVolumes.
 	ListExternalVolumes(ctx context.Context, in *ListExternalVolumesRequest, opts ...grpc.CallOption) (*ListExternalVolumesResponse, error)
+	// Record an existing storage volume as an unmanaged ExternalVolume.
+	// Substrate never provisions or deletes its storage.
+	ImportExternalVolume(ctx context.Context, in *ImportExternalVolumeRequest, opts ...grpc.CallOption) (*ExternalVolume, error)
+	// Delete an ExternalVolume that no actor references. The storage of a
+	// managed volume is deleted with it. The storage of an unmanaged volume is
+	// left alone. Not preview gated, so a volume stays deletable while
+	// ExternalVolumes is disabled.
+	DeleteExternalVolume(ctx context.Context, in *DeleteExternalVolumeRequest, opts ...grpc.CallOption) (*ExternalVolume, error)
 	// List the ExternalVolumes that resources in an atespace may reference:
 	// the ones it owns and the ones other atespaces share with it through a
 	// ReferencePolicy.
@@ -463,6 +473,26 @@ func (c *controlClient) ListExternalVolumes(ctx context.Context, in *ListExterna
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListExternalVolumesResponse)
 	err := c.cc.Invoke(ctx, Control_ListExternalVolumes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) ImportExternalVolume(ctx context.Context, in *ImportExternalVolumeRequest, opts ...grpc.CallOption) (*ExternalVolume, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExternalVolume)
+	err := c.cc.Invoke(ctx, Control_ImportExternalVolume_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) DeleteExternalVolume(ctx context.Context, in *DeleteExternalVolumeRequest, opts ...grpc.CallOption) (*ExternalVolume, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExternalVolume)
+	err := c.cc.Invoke(ctx, Control_DeleteExternalVolume_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -924,6 +954,14 @@ type ControlServer interface {
 	GetExternalVolume(context.Context, *GetExternalVolumeRequest) (*ExternalVolume, error)
 	// List ExternalVolumes.
 	ListExternalVolumes(context.Context, *ListExternalVolumesRequest) (*ListExternalVolumesResponse, error)
+	// Record an existing storage volume as an unmanaged ExternalVolume.
+	// Substrate never provisions or deletes its storage.
+	ImportExternalVolume(context.Context, *ImportExternalVolumeRequest) (*ExternalVolume, error)
+	// Delete an ExternalVolume that no actor references. The storage of a
+	// managed volume is deleted with it. The storage of an unmanaged volume is
+	// left alone. Not preview gated, so a volume stays deletable while
+	// ExternalVolumes is disabled.
+	DeleteExternalVolume(context.Context, *DeleteExternalVolumeRequest) (*ExternalVolume, error)
 	// List the ExternalVolumes that resources in an atespace may reference:
 	// the ones it owns and the ones other atespaces share with it through a
 	// ReferencePolicy.
@@ -1093,6 +1131,12 @@ func (UnimplementedControlServer) GetExternalVolume(context.Context, *GetExterna
 }
 func (UnimplementedControlServer) ListExternalVolumes(context.Context, *ListExternalVolumesRequest) (*ListExternalVolumesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListExternalVolumes not implemented")
+}
+func (UnimplementedControlServer) ImportExternalVolume(context.Context, *ImportExternalVolumeRequest) (*ExternalVolume, error) {
+	return nil, status.Error(codes.Unimplemented, "method ImportExternalVolume not implemented")
+}
+func (UnimplementedControlServer) DeleteExternalVolume(context.Context, *DeleteExternalVolumeRequest) (*ExternalVolume, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteExternalVolume not implemented")
 }
 func (UnimplementedControlServer) ListUsableExternalVolumes(context.Context, *ListUsableExternalVolumesRequest) (*ListUsableExternalVolumesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListUsableExternalVolumes not implemented")
@@ -1588,6 +1632,42 @@ func _Control_ListExternalVolumes_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ControlServer).ListExternalVolumes(ctx, req.(*ListExternalVolumesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_ImportExternalVolume_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ImportExternalVolumeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).ImportExternalVolume(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_ImportExternalVolume_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).ImportExternalVolume(ctx, req.(*ImportExternalVolumeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_DeleteExternalVolume_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteExternalVolumeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).DeleteExternalVolume(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_DeleteExternalVolume_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).DeleteExternalVolume(ctx, req.(*DeleteExternalVolumeRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2380,6 +2460,14 @@ var Control_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListExternalVolumes",
 			Handler:    _Control_ListExternalVolumes_Handler,
+		},
+		{
+			MethodName: "ImportExternalVolume",
+			Handler:    _Control_ImportExternalVolume_Handler,
+		},
+		{
+			MethodName: "DeleteExternalVolume",
+			Handler:    _Control_DeleteExternalVolume_Handler,
 		},
 		{
 			MethodName: "ListUsableExternalVolumes",

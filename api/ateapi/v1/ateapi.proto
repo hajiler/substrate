@@ -145,6 +145,23 @@ service Control {
     option (method).resource = "ExternalVolume";
   }
 
+  // Record an existing storage volume as an unmanaged ExternalVolume.
+  // Substrate never provisions or deletes its storage.
+  rpc ImportExternalVolume(ImportExternalVolumeRequest) returns (ExternalVolume) {
+    option (method) = {
+      resource : "ExternalVolume"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
+  // Delete an ExternalVolume that no actor references. The storage of a
+  // managed volume is deleted with it. The storage of an unmanaged volume is
+  // left alone. Not preview gated, so a volume stays deletable while
+  // ExternalVolumes is disabled.
+  rpc DeleteExternalVolume(DeleteExternalVolumeRequest) returns (ExternalVolume) {
+    option (method).resource = "ExternalVolume";
+  }
+
   // List the ExternalVolumes that resources in an atespace may reference:
   // the ones it owns and the ones other atespaces share with it through a
   // ReferencePolicy.
@@ -636,11 +653,12 @@ message ActorExternalVolume {
   // +k8s:update=NoUnset # set-once; immutable would reject the create ratchet's nil->set when the final object is validated as an update
   string name = 1;
 
-  // `external_volume` is the ExternalVolume, in the actor's atespace, that
-  // records this volume. Unset until the actor first resumes, then never
-  // changed. Its `status.csi` is unset until the volume is provisioned. An
-  // ExternalVolume that Substrate provisioned for the actor is deleted with
-  // the actor.
+  // `external_volume` is the ExternalVolume that records this volume. For a
+  // volume the template references, it is set when the actor is created. For
+  // one provisioned from `template`, it is unset until the actor first
+  // resumes and its `status.csi` is unset until the volume is provisioned.
+  // Once set it never changes. A managed ExternalVolume is deleted with the
+  // last actor that references it.
   //
   // +k8s:optional
   // +k8s:subfield(atespace)=+k8s:required
@@ -1426,16 +1444,14 @@ message Tag {
 }
 
 // ExternalVolume is an atespace-scoped record of a storage volume. Identity
-// is `metadata.atespace` and `metadata.name`. It is read-only: the server
-// creates and deletes it. An atespace cannot be deleted while it holds an
-// ExternalVolume.
+// is `metadata.atespace` and `metadata.name`. An atespace cannot be deleted
+// while it holds an ExternalVolume.
 //
-// Substrate records one for every volume it provisions for an actor from
-// `volumes[].external.template`, named in the actor's
-// `ActorExternalVolume.external_volume`, and deletes it with the actor.
-//
-// (-- Actor templates cannot reference an ExternalVolume yet. The template
-// reference and an import RPC come in later changes. --)
+// Substrate records a managed one for every volume it provisions for an actor
+// from `volumes[].external.template`, and deletes it with the last actor that
+// references it. `ImportExternalVolume` records an unmanaged one for existing
+// storage. Actor templates reference either kind with
+// `volumes[].external.external_volume`.
 message ExternalVolume {
   option (resource) = {
     scope : SCOPE_ATESPACE
@@ -1493,6 +1509,29 @@ message ExternalVolumeStatus {
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
   string owner_actor_uid = 4;
+
+  // `access_mode` says how many resumed actors may hold the volume at once.
+  // Unset means READ_WRITE_ONCE. Set when the ExternalVolume is created, then
+  // never changed.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:maximum=3 # keep this in sync with the AccessMode enum
+  // +k8s:update=NoModify
+  AccessMode access_mode = 5;
+}
+
+// AccessMode says how many resumed actors may hold an ExternalVolume at once.
+// Suspended actors do not hold it.
+enum AccessMode {
+  ACCESS_MODE_UNSPECIFIED = 0;
+  // At most one resumed or crashed actor holds the volume.
+  ACCESS_MODE_READ_WRITE_ONCE = 1;
+  // Any number of actors hold the volume, read-only.
+  ACCESS_MODE_READ_ONLY_MANY = 2;
+  // Any number of actors hold the volume, read-write, on any node.
+  ACCESS_MODE_READ_WRITE_MANY = 3;
+  // Keep this in sync with the maximum of every AccessMode field.
 }
 
 // ExternalVolumeManagementMode says who manages an ExternalVolume's storage
@@ -2028,7 +2067,8 @@ message Volume {
   // +k8s:unionMember
   DurableDirVolumeSource durable_dir = 2;
 
-  // external is a CSI volume: provisioned for this actor from a template.
+  // external is a CSI volume: provisioned for this actor from a template, or
+  // an existing ExternalVolume.
   //
   // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
   // +k8s:optional
@@ -2047,7 +2087,8 @@ message Volume {
   ImageVolumeSource image = 5;
 }
 
-// ExternalVolumeSource is a CSI volume provisioned for the actor from a template.
+// ExternalVolumeSource is a CSI volume: provisioned for the actor from a
+// template, or an existing ExternalVolume.
 message ExternalVolumeSource {
   // template provisions a volume for this actor alone; it is deleted with the
   // actor.
@@ -2055,6 +2096,16 @@ message ExternalVolumeSource {
   // +k8s:optional
   // +k8s:unionMember
   ExternalVolumeTemplate template = 1;
+
+  // `external_volume` references an existing ExternalVolume that every actor
+  // of the template mounts. One in another atespace needs a ReferencePolicy
+  // that shares it with the template's atespace. The golden actor mounts an
+  // empty directory in its place.
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 2;
 }
 
 // ImageVolumeSource mounts the contents of an OCI image, read-only. The
@@ -2970,6 +3021,85 @@ message GetExternalVolumeRequest {
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef external_volume = 1;
+}
+
+// ImportExternalVolumeRequest records an existing storage volume as an
+// unmanaged ExternalVolume.
+message ImportExternalVolumeRequest {
+  // The atespace and name of the ExternalVolume to create.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ResourceMetadata metadata = 1;
+
+  // The existing storage volume to import.
+  //
+  // +k8s:required
+  ExternalVolumeRef volume_ref = 2;
+}
+
+// ExternalVolumeRef identifies an existing storage volume and how actors
+// access it.
+message ExternalVolumeRef {
+  // The CSI driver and the volume's ID in the storage system.
+  //
+  // +k8s:required
+  CsiVolumeImportRef csi = 1;
+
+  // How many resumed actors may hold the volume at once. Unset means
+  // READ_WRITE_ONCE.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:maximum=3 # keep this in sync with the AccessMode enum
+  AccessMode access_mode = 2;
+
+  // Mount options passed to the CSI driver, bounded like
+  // `CsiVolumeStatus.mount_options`.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=atomic
+  repeated string mount_options = 3;
+}
+
+// CsiVolumeImportRef identifies an existing volume of a CSI driver.
+message CsiVolumeImportRef {
+  // The global-scoped CsiDriver that serves the volume. `atespace` must be
+  // empty.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef driver_ref = 1;
+
+  // The volume's ID in the storage system, bounded like
+  // `CsiVolumeStatus.volume_id`. An ID that starts with "substrate" is
+  // refused, because Substrate provisions volumes under that prefix.
+  //
+  // +k8s:required
+  // +k8s:maxBytes=256
+  string volume_id = 2;
+
+  // Driver metadata the node plugin needs to mount the volume, bounded like
+  // `CsiVolumeStatus.volume_context`.
+  //
+  // +k8s:optional
+  // +k8s:maxProperties=16
+  map<string, string> volume_context = 3;
+}
+
+// DeleteExternalVolumeRequest identifies the ExternalVolume to delete.
+message DeleteExternalVolumeRequest {
+  // The volume to delete.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+
+  // Preconditions for the delete.
+  //
+  // +k8s:optional
+  DeleteOptions options = 2;
 }
 
 // ListExternalVolumesRequest selects a page of ExternalVolumes.
