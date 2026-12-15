@@ -271,14 +271,81 @@ records one for every volume it provisions for an actor, as described in
 [section 3](#provisioned-volumes-and-externalvolume-records). An atespace
 cannot be deleted while it holds one.
 
-The record is read-only: the server creates and deletes it. Reading one works
-with the `ExternalVolumes` preview gate off and needs no `--preview`:
+Reading one works with the `ExternalVolumes` preview gate off and needs no
+`--preview`:
 
 ```bash
 kubectl ate get external-volumes -a ate-demo
 ```
 
-Actor templates cannot reference an `ExternalVolume` yet. Every external volume
-an actor mounts is still provisioned for that actor from
-`volumes[].external.template`, as described above, and recorded as an
-`ExternalVolume` of its own, which is deleted with the actor.
+### Sharing a volume between actors
+
+An actor template references an existing `ExternalVolume` with
+`volumes[].external.externalVolume`. Every actor of the template mounts that
+volume, and Substrate provisions nothing for it:
+
+```yaml
+volumes:
+- name: shared
+  external:
+    externalVolume:
+      atespace: demo
+      name: ctx-42
+```
+
+A volume in another atespace needs a `ReferencePolicy` that shares it with the
+actor's atespace. The check runs when the actor is created and at each resume.
+
+The volume's `status.accessMode` limits how many resumed actors hold it at
+once. A crashed actor holds its volumes until it is reverted or deleted.
+Suspended actors never hold a volume.
+
+| Access mode | Actors holding the volume |
+|---|---|
+| `ACCESS_MODE_READ_WRITE_ONCE` (default) | One. Resuming a second fails with `FAILED_PRECONDITION`. |
+| `ACCESS_MODE_READ_ONLY_MANY` | Any number, mounted read-only. |
+| `ACCESS_MODE_READ_WRITE_MANY` | Any number, on any node. |
+
+The golden actor of such a template mounts an empty directory in place of the
+volume, so nothing an actor reads from the volume during warmup is in the
+golden snapshot. On gVisor, restoring that snapshot onto an NFS or FUSE volume
+needs a runsc that accepts the changed mount options
+([#4010](https://github.com/agent-substrate/substrate/issues/4010)).
+
+### Importing an existing volume
+
+`ImportExternalVolume` records storage that exists outside Substrate as an
+unmanaged `ExternalVolume`. Only a global owner may call it. A storage volume
+can be imported once across all atespaces, and a volume ID that starts with
+`substrate` is refused.
+
+```bash
+kubectl ate --preview import external-volume -f - <<EOF
+metadata:
+  atespace: demo
+  name: ctx-42
+volumeRef:
+  csi:
+    driverRef:
+      name: csi-nfs
+    volumeId: nfs-server.example.com#/exports#ctx-42
+    volumeContext:
+      server: nfs-server.example.com
+      share: /exports/ctx-42
+  accessMode: ACCESS_MODE_READ_WRITE_MANY
+EOF
+```
+
+### Deleting a volume
+
+A managed volume is deleted, with its storage, when the last actor that
+references it is deleted. That actor may be in another atespace. An unmanaged
+volume is never deleted with an actor.
+
+`DeleteExternalVolume` deletes a volume that no actor references, suspended
+actors included. It deletes the storage of a managed volume and leaves the
+storage of an unmanaged one alone:
+
+```bash
+kubectl ate delete external-volume ctx-42 -a demo
+```

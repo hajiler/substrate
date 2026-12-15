@@ -223,12 +223,15 @@ viewer, and a global role holds the same role in every atespace. So
 
 ### External volumes
 
-The server creates and deletes each `ExternalVolume`; clients cannot write one.
-Its `ReferencePolicy` is written by owners of the volume's atespace.
+The server creates and deletes each managed `ExternalVolume`. A global owner
+imports an unmanaged one, because a storage backend does not know Substrate
+users. Its `ReferencePolicy` is written by owners of the volume's atespace.
 
 | RPC | Permission, on | Allowed for |
 |---|---|---|
 | `GetExternalVolume` | `can_get`, the external volume | Viewer of its atespace |
+| `ImportExternalVolume` | `can_import_external_volume`, global | Global owner |
+| `DeleteExternalVolume` | `can_delete`, the external volume | Owner of its atespace |
 | `ListExternalVolumes` | `can_list_external_volumes`, the atespace, or global if none is given | Atespace viewer; global viewer for all atespaces |
 | `ListUsableExternalVolumes` | `can_list_usable_external_volumes`, the atespace whose resources would reference the volumes | Viewer of that atespace. No role in the volumes' atespaces is needed. |
 | `GetExternalVolumeReferencePolicy` | `can_get_reference_policy`, the external volume | Viewer of its atespace |

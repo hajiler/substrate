@@ -25,6 +25,7 @@ var (
 	createCmd  = &cobra.Command{Use: "create", Short: "Create a resource"}
 	updateCmd  = &cobra.Command{Use: "update", Short: "Update a resource"}
 	deleteCmd  = &cobra.Command{Use: "delete", Short: "Delete a resource"}
+	importCmd  = &cobra.Command{Use: "import", Short: "Import an existing resource"}
 	resumeCmd  = &cobra.Command{Use: "resume", Short: "Resume a resource"}
 	suspendCmd = &cobra.Command{Use: "suspend", Short: "Suspend a resource"}
 	logsCmd    = &cobra.Command{Use: "logs", Short: "Print the logs for a resource"}
@@ -32,7 +33,7 @@ var (
 )
 
 func init() {
-	for _, c := range []*cobra.Command{getCmd, createCmd, updateCmd, deleteCmd, resumeCmd, suspendCmd, logsCmd, topCmd, proxyCmd} {
+	for _, c := range []*cobra.Command{getCmd, createCmd, updateCmd, deleteCmd, importCmd, resumeCmd, suspendCmd, logsCmd, topCmd, proxyCmd} {
 		requireSubcommand(c)
 		rootCmd.AddCommand(c)
 	}
