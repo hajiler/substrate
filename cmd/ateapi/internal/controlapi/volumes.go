@@ -53,7 +53,7 @@ type externalVolumeStore interface {
 // to, and takes the lease held around attach and detach calls.
 type volumeAttachStore interface {
 	leaseHolder
-	ListVolumeRefs(ctx context.Context, volumeRef resources.ExternalVolumeRef) ([]store.ActorVolumeRef, error)
+	HasDetachingVolumeRefOnNode(ctx context.Context, volumeRef resources.ExternalVolumeRef, node string) (bool, error)
 	BeginVolumeAttach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID, node string) (bool, error)
 	FinishVolumeAttach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID, node string) error
 	BeginVolumeDetach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID string) (string, bool, error)
@@ -556,12 +556,28 @@ func acquireVolumeNodeLease(ctx context.Context, holder leaseHolder, volumeRef r
 	return leaseCtx, lease, err
 }
 
+// attachesVolumes reports whether the driver attaches volumes to nodes. A
+// driver whose plugin or capabilities cannot be read is assumed to.
+func attachesVolumes(ctx context.Context, registry VolumePluginRegistry, driver string) bool {
+	plugin, release, err := registry.GetPlugin(ctx, driver)
+	if err != nil {
+		return true
+	}
+	defer release()
+	caps, err := plugin.ControllerCapabilities(ctx)
+	return err != nil || caps.PublishUnpublishVolume
+}
+
 // attachActorVolume attaches vol to node for the actor and returns the
 // driver's attachment metadata. If another actor already has the volume
 // attached on the node, the call to the driver only reads that metadata back.
 // Otherwise it runs under the volume's lease on the node, after any detach an
-// earlier holder left unfinished.
+// earlier holder left unfinished. A driver that does not attach volumes has
+// nothing to record.
 func attachActorVolume(ctx context.Context, registry VolumePluginRegistry, refs volumeAttachStore, actor *ateapi.Actor, vol actorVolume, node string) (map[string]string, error) {
+	if !attachesVolumes(ctx, registry, vol.csi.GetDriverName()) {
+		return nil, nil
+	}
 	actorUID := actor.GetMetadata().GetUid()
 	shared, err := refs.BeginVolumeAttach(ctx, vol.ref, actorUID, node)
 	if errors.Is(err, store.ErrFailedPrecondition) {
@@ -608,13 +624,11 @@ func attachActorVolume(ctx context.Context, registry VolumePluginRegistry, refs 
 // and clears those refs. An attach that held the lease in between may already
 // have done so. The caller holds the volume's lease on the node.
 func finishVolumeDetach(ctx context.Context, registry VolumePluginRegistry, refs volumeAttachStore, vol actorVolume, node string) error {
-	all, err := refs.ListVolumeRefs(ctx, vol.ref)
+	detaching, err := refs.HasDetachingVolumeRefOnNode(ctx, vol.ref, node)
 	if err != nil {
-		return fmt.Errorf("failed to list the refs of ExternalVolume %s: %w", vol.ref, err)
+		return fmt.Errorf("failed to read the refs of ExternalVolume %s on node %q: %w", vol.ref, node, err)
 	}
-	if !slices.ContainsFunc(all, func(ref store.ActorVolumeRef) bool {
-		return ref.NodeName == node && ref.AttachState == store.VolumeDetaching
-	}) {
+	if !detaching {
 		return nil
 	}
 	if err := unpublishVolume(ctx, registry, vol, node); err != nil {
@@ -646,11 +660,14 @@ func unpublishVolume(ctx context.Context, registry VolumePluginRegistry, vol act
 
 // detachActorVolume detaches vol from the node the actor's ref names, unless
 // another actor still has it attached there. It does nothing when the ref
-// names no node.
+// names no node, or when the driver does not attach volumes.
 //
 // An actor resumed before refs existed has none. Its volume is detached from
 // the actor's assigned node, as it was attached for that actor alone.
 func detachActorVolume(ctx context.Context, registry VolumePluginRegistry, refs volumeAttachStore, actor *ateapi.Actor, vol actorVolume) error {
+	if !attachesVolumes(ctx, registry, vol.csi.GetDriverName()) {
+		return nil
+	}
 	node, last, err := refs.BeginVolumeDetach(ctx, vol.ref, actor.GetMetadata().GetUid())
 	if errors.Is(err, store.ErrNotFound) {
 		if node := actor.GetStatus().GetAssignedNode(); node != "" {

@@ -219,6 +219,10 @@ func (s *ServiceImpl) BeginVolumeDetach(ctx context.Context, volumeRef resources
 	return s.store.BeginVolumeDetach(ctx, volumeRef, actorUID)
 }
 
+func (s *ServiceImpl) HasDetachingVolumeRefOnNode(ctx context.Context, volumeRef resources.ExternalVolumeRef, node string) (bool, error) {
+	return s.store.HasDetachingVolumeRefOnNode(ctx, volumeRef, node)
+}
+
 func (s *ServiceImpl) ClearDetachingVolumeRefs(ctx context.Context, volumeRef resources.ExternalVolumeRef, node string) error {
 	return s.store.ClearDetachingVolumeRefs(ctx, volumeRef, node)
 }

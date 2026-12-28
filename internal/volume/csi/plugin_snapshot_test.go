@@ -92,12 +92,17 @@ func TestPlugin_ControllerCapabilities(t *testing.T) {
 			// capabilities is assumed to support everything.
 			name: "query fails",
 			caps: failCaps,
-			want: volume.Capabilities{CreateDeleteSnapshot: true, ListSnapshots: true},
+			want: volume.Capabilities{CreateDeleteSnapshot: true, ListSnapshots: true, PublishUnpublishVolume: true},
 		},
 		{
 			name: "reports nothing",
 			caps: reportCaps(),
-			want: volume.Capabilities{CreateDeleteSnapshot: true, ListSnapshots: true},
+			want: volume.Capabilities{CreateDeleteSnapshot: true, ListSnapshots: true, PublishUnpublishVolume: true},
+		},
+		{
+			name: "publish and unpublish",
+			caps: reportCaps(csi.ControllerServiceCapability_RPC_PUBLISH_UNPUBLISH_VOLUME),
+			want: volume.Capabilities{PublishUnpublishVolume: true},
 		},
 	}
 	for _, tt := range tests {

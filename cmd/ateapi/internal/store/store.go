@@ -233,7 +233,8 @@ type Interface interface {
 	ClaimActorVolumeRef(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID string, exclusive bool) error
 
 	// ReleaseActorVolumeRefs marks every ref of the actor inactive. Returns
-	// ErrFailedPrecondition if one still names a node.
+	// ErrFailedPrecondition if one still names a node. UpdateActorAndRelease
+	// does the same for an Actor it leaves SUSPENDED.
 	ReleaseActorVolumeRefs(ctx context.Context, actorRef resources.ActorRef, actorUID string) error
 
 	// DeleteActorVolumeRefs deletes every ref of the actor. Returns
@@ -244,13 +245,12 @@ type Interface interface {
 	// the actor. It reports shared if the volume is already attached there,
 	// for this actor or another, and then marks the actor's ref attached.
 	// Otherwise the ref is attaching until FinishVolumeAttach. Returns
-	// ErrFailedPrecondition if the ref names another node.
-	//
-	// The Begin and Finish calls and ClearDetachingVolumeRefs serialize per
-	// volume and node.
+	// ErrFailedPrecondition if the ref names another node, and ErrNotFound if
+	// the actor has no ref.
 	BeginVolumeAttach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID, node string) (shared bool, err error)
 
-	// FinishVolumeAttach marks the actor's attaching ref on node attached.
+	// FinishVolumeAttach marks the actor's attaching ref on node attached,
+	// and the volume attached on node for the actors that begin after it.
 	FinishVolumeAttach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID, node string) error
 
 	// BeginVolumeDetach returns the node the actor's ref names, or "" if none.
@@ -259,6 +259,10 @@ type Interface interface {
 	// detaching until ClearDetachingVolumeRefs and last is true. Returns
 	// ErrNotFound if the actor has no ref.
 	BeginVolumeDetach(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorUID string) (node string, last bool, err error)
+
+	// HasDetachingVolumeRefOnNode reports whether any actor's ref is detaching
+	// the volume from node.
+	HasDetachingVolumeRefOnNode(ctx context.Context, volumeRef resources.ExternalVolumeRef, node string) (bool, error)
 
 	// ClearDetachingVolumeRefs clears the node of every ref detaching the
 	// volume from node. Call it after the volume is detached.
@@ -466,6 +470,10 @@ type Interface interface {
 	// precondition names, on whichever Worker holds it, if any. mutate should
 	// clear the Actor's worker assignment. It returns the updated Actor. Any
 	// error leaves both unchanged.
+	//
+	// An Actor left SUSPENDED also has its external volume refs marked
+	// inactive, as ReleaseActorVolumeRefs does. Returns ErrFailedPrecondition
+	// if one still names a node.
 	//
 	// Both precondition guards are required. Returns ErrPreconditionRequired if
 	// either is unset.

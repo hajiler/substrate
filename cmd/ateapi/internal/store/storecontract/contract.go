@@ -2089,11 +2089,103 @@ func runExternalVolumeContractTests(t *testing.T, setup func(t *testing.T) store
 		if diff := cmp.Diff(map[string]store.VolumeAttachState{"first": "", "second": store.VolumeDetaching}, states); diff != "" {
 			t.Errorf("attach states after both detach (-want +got):\n%s", diff)
 		}
+		if node, last, err := s.BeginVolumeDetach(ctx, volumeRef, second); err != nil || node != "node-1" || !last {
+			t.Errorf("BeginVolumeDetach(second) again = %q, %v, %v, want node-1 and last", node, last, err)
+		}
+		if detaching, err := s.HasDetachingVolumeRefOnNode(ctx, volumeRef, "node-1"); err != nil || !detaching {
+			t.Errorf("HasDetachingVolumeRefOnNode(node-1) = %v, %v, want true", detaching, err)
+		}
+		if detaching, err := s.HasDetachingVolumeRefOnNode(ctx, volumeRef, "node-2"); err != nil || detaching {
+			t.Errorf("HasDetachingVolumeRefOnNode(node-2) = %v, %v, want false", detaching, err)
+		}
 		if err := s.ClearDetachingVolumeRefs(ctx, volumeRef, "node-1"); err != nil {
 			t.Fatalf("ClearDetachingVolumeRefs failed: %v", err)
 		}
+		if detaching, err := s.HasDetachingVolumeRefOnNode(ctx, volumeRef, "node-1"); err != nil || detaching {
+			t.Errorf("HasDetachingVolumeRefOnNode(node-1) after the clear = %v, %v, want false", detaching, err)
+		}
 		if node, _, err := s.BeginVolumeDetach(ctx, volumeRef, second); err != nil || node != "" {
 			t.Errorf("BeginVolumeDetach(second) after the clear = %q, %v, want no node", node, err)
+		}
+	})
+
+	// An attach that begins while the last holder is detaching is not shared,
+	// and survives the clear of the detaching ref: the next attach shares it.
+	t.Run("ActorVolumeRef_AttachDuringDetach", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		first := storeVolumeRefActor(t, s, "first", volumeRef).GetMetadata().GetUid()
+		second := storeVolumeRefActor(t, s, "second", volumeRef).GetMetadata().GetUid()
+		third := storeVolumeRefActor(t, s, "third", volumeRef).GetMetadata().GetUid()
+
+		if _, err := s.BeginVolumeAttach(ctx, volumeRef, first, "node-1"); err != nil {
+			t.Fatalf("BeginVolumeAttach(first) failed: %v", err)
+		}
+		// A retried begin counts the ref once, so this detach is the last.
+		if shared, err := s.BeginVolumeAttach(ctx, volumeRef, first, "node-1"); err != nil || shared {
+			t.Fatalf("BeginVolumeAttach(first) again = %v, %v, want not shared", shared, err)
+		}
+		if err := s.FinishVolumeAttach(ctx, volumeRef, first, "node-1"); err != nil {
+			t.Fatalf("FinishVolumeAttach(first) failed: %v", err)
+		}
+		if _, last, err := s.BeginVolumeDetach(ctx, volumeRef, first); err != nil || !last {
+			t.Fatalf("BeginVolumeDetach(first) = %v, %v, want last", last, err)
+		}
+		if shared, err := s.BeginVolumeAttach(ctx, volumeRef, second, "node-1"); err != nil || shared {
+			t.Fatalf("BeginVolumeAttach(second) while first is detaching = %v, %v, want not shared", shared, err)
+		}
+		if err := s.ClearDetachingVolumeRefs(ctx, volumeRef, "node-1"); err != nil {
+			t.Fatalf("ClearDetachingVolumeRefs failed: %v", err)
+		}
+		if err := s.FinishVolumeAttach(ctx, volumeRef, second, "node-1"); err != nil {
+			t.Fatalf("FinishVolumeAttach(second) failed: %v", err)
+		}
+		if shared, err := s.BeginVolumeAttach(ctx, volumeRef, third, "node-1"); err != nil || !shared {
+			t.Fatalf("BeginVolumeAttach(third) while second is attached = %v, %v, want shared", shared, err)
+		}
+		if _, last, err := s.BeginVolumeDetach(ctx, volumeRef, second); err != nil || last {
+			t.Errorf("BeginVolumeDetach(second) = %v, %v, want not last", last, err)
+		}
+		if _, last, err := s.BeginVolumeDetach(ctx, volumeRef, third); err != nil || !last {
+			t.Errorf("BeginVolumeDetach(third) = %v, %v, want last", last, err)
+		}
+	})
+
+	// UpdateActorAndRelease releases the refs of an actor it leaves SUSPENDED,
+	// and fails while one is still attached.
+	t.Run("ActorVolumeRef_ReleasedWithSuspend", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		first := storeVolumeRefActor(t, s, "first", volumeRef)
+		second := storeVolumeRefActor(t, s, "second", volumeRef)
+		firstRef, firstUID := resources.ActorRefFromActor(first), first.GetMetadata().GetUid()
+
+		if err := s.ClaimActorVolumeRef(ctx, volumeRef, firstUID, true); err != nil {
+			t.Fatalf("ClaimActorVolumeRef(first, exclusive) failed: %v", err)
+		}
+		if _, err := s.BeginVolumeAttach(ctx, volumeRef, firstUID, "node-1"); err != nil {
+			t.Fatalf("BeginVolumeAttach(first) failed: %v", err)
+		}
+		if _, err := s.UpdateActorAndRelease(ctx, firstRef, store.PreconditionFrom(first), nil); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Fatalf("UpdateActorAndRelease while attached = %v, want ErrFailedPrecondition", err)
+		}
+		if _, _, err := s.BeginVolumeDetach(ctx, volumeRef, firstUID); err != nil {
+			t.Fatalf("BeginVolumeDetach(first) failed: %v", err)
+		}
+		if err := s.ClearDetachingVolumeRefs(ctx, volumeRef, "node-1"); err != nil {
+			t.Fatalf("ClearDetachingVolumeRefs failed: %v", err)
+		}
+		if _, err := s.UpdateActorAndRelease(ctx, firstRef, store.PreconditionFrom(first), nil); err != nil {
+			t.Fatalf("UpdateActorAndRelease failed: %v", err)
+		}
+		if err := s.ClaimActorVolumeRef(ctx, volumeRef, second.GetMetadata().GetUid(), true); err != nil {
+			t.Errorf("ClaimActorVolumeRef(second, exclusive) after first suspends failed: %v", err)
 		}
 	})
 

@@ -802,12 +802,17 @@ func (w *ActorWorkflow) ensureVolumesClaimed(ctx context.Context, actor *ateapi.
 		if err := checkVolumeShared(ctx, w.store, vol.ref, actorRef.Atespace); err != nil {
 			return err
 		}
-		// A volume provisioned for the actor gets its ref here.
-		if err := w.store.CreateActorVolumeRef(ctx, vol.ref, actorRef, uid); err != nil {
-			return fmt.Errorf("while recording the ref to ExternalVolume %s: %w", vol.ref, err)
-		}
 		exclusive := vol.mode == ateapi.AccessMode_ACCESS_MODE_UNSPECIFIED || vol.mode == ateapi.AccessMode_ACCESS_MODE_READ_WRITE_ONCE
-		if err := w.store.ClaimActorVolumeRef(ctx, vol.ref, uid, exclusive); err != nil {
+		err := w.store.ClaimActorVolumeRef(ctx, vol.ref, uid, exclusive)
+		if errors.Is(err, store.ErrNotFound) {
+			// A volume provisioned for the actor gets its ref on the first
+			// resume.
+			if err := w.store.CreateActorVolumeRef(ctx, vol.ref, actorRef, uid); err != nil {
+				return fmt.Errorf("while recording the ref to ExternalVolume %s: %w", vol.ref, err)
+			}
+			err = w.store.ClaimActorVolumeRef(ctx, vol.ref, uid, exclusive)
+		}
+		if err != nil {
 			if errors.Is(err, store.ErrFailedPrecondition) {
 				return apierror.FailedPrecondition("ExternalVolume %s is held by another actor", vol.ref).WithCause(err)
 			}

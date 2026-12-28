@@ -144,6 +144,9 @@ type Capabilities struct {
 	// creating it. Without it, readiness can only be observed in the
 	// CreateSnapshot response.
 	ListSnapshots bool
+	// PublishUnpublishVolume is whether the driver attaches volumes to nodes.
+	// Without it, AttachVolume and DetachVolume do nothing.
+	PublishUnpublishVolume bool
 }
 
 // VolumePluginControlPlane abstracts storage operations performed on the control plane.

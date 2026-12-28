@@ -759,6 +759,37 @@ func (m *mockDetachVolumePlugin) DetachVolume(ctx context.Context, volumeID, nod
 	return nil
 }
 
+func (m *mockDetachVolumePlugin) ControllerCapabilities(context.Context) (volume.Capabilities, error) {
+	return volume.Capabilities{PublishUnpublishVolume: true}, nil
+}
+
+// noPublishVolumePlugin is a driver without ControllerPublishVolume.
+type noPublishVolumePlugin struct {
+	volume.VolumePluginControlPlane
+}
+
+func (noPublishVolumePlugin) ControllerCapabilities(context.Context) (volume.Capabilities, error) {
+	return volume.Capabilities{}, nil
+}
+
+// A driver that does not attach volumes has no attachment to record. The nil
+// store and the plugin's nil methods panic if called.
+func TestAttachDetachActorVolume_SkipsDriverWithoutPublish(t *testing.T) {
+	ctx := context.Background()
+	registry := &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"mock": noPublishVolumePlugin{}}}
+	actor := volumeTestActor()
+	actor.Status = &ateapi.ActorStatus{AssignedNode: "node-1"}
+	vol := provisionedVolume("data", "mock", "storage-data")
+
+	publishContext, err := attachActorVolume(ctx, registry, nil, actor, vol, "node-1")
+	if err != nil || publishContext != nil {
+		t.Errorf("attachActorVolume() = %v, %v, want no publish context", publishContext, err)
+	}
+	if err := detachActorVolume(ctx, registry, nil, actor, vol); err != nil {
+		t.Errorf("detachActorVolume() = %v, want nil", err)
+	}
+}
+
 func TestDetachActorVolumes(t *testing.T) {
 	ctx := context.Background()
 

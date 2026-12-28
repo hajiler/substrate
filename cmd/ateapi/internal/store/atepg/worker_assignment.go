@@ -149,6 +149,11 @@ func (p *Persistence) UpdateActorAndRelease(ctx context.Context, actorRef resour
 		if updated, err = updateActor(ctx, tx, actorRef, precondition, mutate, false); err != nil {
 			return nil, err
 		}
+		if updated.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_SUSPENDED && len(updated.GetStatus().GetExternalVolumes()) > 0 {
+			if err := changeUnattachedActorVolumeRefsTx(ctx, tx, actorRef, actorUID, releaseActorVolumeRefsStmt); err != nil {
+				return nil, err
+			}
+		}
 		return released, nil
 	})
 	if err != nil {

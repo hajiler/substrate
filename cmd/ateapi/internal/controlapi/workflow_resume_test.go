@@ -2103,6 +2103,54 @@ func (p *publishContextVolumePlugin) AttachVolume(ctx context.Context, req volum
 	return volume.AttachVolumeResponse{PublishContext: p.publishContext}, nil
 }
 
+func (p *publishContextVolumePlugin) ControllerCapabilities(context.Context) (volume.Capabilities, error) {
+	return volume.Capabilities{PublishUnpublishVolume: true}, nil
+}
+
+// createRefCountingStore counts CreateActorVolumeRef calls.
+type createRefCountingStore struct {
+	store.Interface
+	creates int
+}
+
+func (s *createRefCountingStore) CreateActorVolumeRef(ctx context.Context, volumeRef resources.ExternalVolumeRef, actorRef resources.ActorRef, actorUID string) error {
+	s.creates++
+	return s.Interface.CreateActorVolumeRef(ctx, volumeRef, actorRef, actorUID)
+}
+
+// The claim creates the actor's ref only when it has none.
+func TestEnsureVolumesClaimed_CreatesMissingRefOnly(t *testing.T) {
+	ctx := context.Background()
+	counting := &createRefCountingStore{Interface: newTestPersistence(t)}
+	actor := storetest.MustCreateActor(t, ctx, counting, &ateapi.Actor{
+		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1"},
+		Status:   &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
+	})
+	record, err := counting.CreateExternalVolume(ctx, externalVolumeRecord("scratch", "mock", "storage-scratch", nil))
+	if err != nil {
+		t.Fatalf("CreateExternalVolume: %v", err)
+	}
+	volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: record.GetMetadata().GetName()}
+	volumes := []actorVolume{{name: "data", ref: volumeRef, csi: record.GetStatus().GetCsi()}}
+	w := &ActorWorkflow{store: counting}
+
+	for i, want := range []int{1, 1} {
+		if err := w.ensureVolumesClaimed(ctx, actor, volumes); err != nil {
+			t.Fatalf("ensureVolumesClaimed #%d: %v", i+1, err)
+		}
+		if counting.creates != want {
+			t.Errorf("CreateActorVolumeRef calls after claim #%d = %d, want %d", i+1, counting.creates, want)
+		}
+	}
+	refs, err := counting.ListVolumeRefs(ctx, volumeRef)
+	if err != nil {
+		t.Fatalf("ListVolumeRefs: %v", err)
+	}
+	if len(refs) != 1 || !refs[0].Active {
+		t.Errorf("refs after the claims = %+v, want one active ref", refs)
+	}
+}
+
 // The attach step hands the publish context to the Restore call in memory and
 // leaves the stored actor untouched.
 func TestEnsureVolumesAttached_ReturnsPublishContext(t *testing.T) {

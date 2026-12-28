@@ -125,10 +125,10 @@ func (p *MockVolumePlugin) DeleteSnapshot(ctx context.Context, snapshotID string
 	return nil
 }
 
-// ControllerCapabilities reports snapshot support, so that the mock exercises
-// the same paths a snapshot-capable driver does.
+// ControllerCapabilities reports snapshot and attach support, so that the mock
+// exercises the same paths a driver with both does.
 func (p *MockVolumePlugin) ControllerCapabilities(ctx context.Context) (Capabilities, error) {
-	return Capabilities{CreateDeleteSnapshot: true, ListSnapshots: true}, nil
+	return Capabilities{CreateDeleteSnapshot: true, ListSnapshots: true, PublishUnpublishVolume: true}, nil
 }
 
 // MountVolume simulates mounting volume on the host.

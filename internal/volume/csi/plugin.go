@@ -407,13 +407,14 @@ func (p *Plugin) DeleteSnapshot(ctx context.Context, snapshotID string) error {
 	return nil
 }
 
-// ControllerCapabilities reports the snapshot capabilities cached by
+// ControllerCapabilities reports the capabilities cached by
 // InitControllerCapabilities, narrowed by any RPC the driver has since
 // returned Unimplemented for. It does not call the driver.
 func (p *Plugin) ControllerCapabilities(context.Context) (volume.Capabilities, error) {
 	return volume.Capabilities{
-		CreateDeleteSnapshot: p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT),
-		ListSnapshots:        p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+		CreateDeleteSnapshot:   p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT),
+		ListSnapshots:          p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+		PublishUnpublishVolume: p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_PUBLISH_UNPUBLISH_VOLUME),
 	}, nil
 }
 

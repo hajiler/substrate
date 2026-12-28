@@ -127,9 +127,6 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 	if err = w.ensureVolumesDetached(leaseCtx, actor, actorTemplate, "DetachVolumes"); err != nil {
 		return nil, err
 	}
-	if err = w.ensureVolumesReleased(leaseCtx, actor); err != nil {
-		return nil, err
-	}
 	// FinalizeSuspended clears the WorkerAssignment the labels read, so snapshot
 	// them here, as crash.go does for the crash counter. The fidelity label is
 	// the one requested.
@@ -321,7 +318,8 @@ func (w *ActorWorkflow) ensureVolumesDetached(ctx context.Context, actor *ateapi
 
 // ensureVolumesReleased marks the actor's refs to its external volumes
 // inactive, so another actor can claim a READ_WRITE_ONCE volume. It runs after
-// the volumes are detached.
+// the volumes are detached. A suspend releases them in FinalizeSuspended
+// instead.
 func (w *ActorWorkflow) ensureVolumesReleased(ctx context.Context, actor *ateapi.Actor) (err error) {
 	ctx, done := stepSpan(ctx, "ReleaseVolumes")
 	defer func() { err = done(err) }()
