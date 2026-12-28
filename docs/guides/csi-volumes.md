@@ -308,9 +308,10 @@ Suspended actors never hold a volume.
 
 The golden actor of such a template mounts an empty directory in place of the
 volume, so nothing an actor reads from the volume during warmup is in the
-golden snapshot. On gVisor, restoring that snapshot onto an NFS or FUSE volume
-needs a runsc that accepts the changed mount options
-([#4010](https://github.com/agent-substrate/substrate/issues/4010)).
+golden snapshot. On gVisor, a referenced volume is mounted with
+`disable_file_handle_sharing`, so the snapshot restores onto any file system.
+This needs gVisor `20261116.0` or later: an older runsc fails the restore onto
+an NFS or FUSE volume with a `"Mounts" does not match` error.
 
 ### Importing an existing volume
 

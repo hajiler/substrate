@@ -473,6 +473,44 @@ func TestAppendExternalVolumes(t *testing.T) {
 	}
 }
 
+// A volume the template references is marked referenced. The golden actor,
+// which has no entry for it, gets an empty directory.
+func TestAppendExternalVolumes_Referenced(t *testing.T) {
+	template := &ateapi.ActorTemplate{
+		Containers: []*ateapi.Container{{Name: "main", VolumeMounts: []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}}}},
+		Volumes: []*ateapi.Volume{{
+			Name:     "shared",
+			External: &ateapi.ExternalVolumeSource{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "shared"}},
+		}},
+	}
+	for _, tt := range []struct {
+		name    string
+		volumes []actorVolume
+		want    *ateletpb.Volume
+	}{{
+		name:    "actor",
+		volumes: []actorVolume{{name: "shared", csi: &ateapi.CsiVolumeStatus{VolumeId: "nfs-1", DriverName: "nfs.csi.k8s.io"}}},
+		want: &ateletpb.Volume{Name: "shared", External: &ateletpb.ExternalVolumeSource{
+			StorageVolumeId: "nfs-1",
+			DriverName:      "nfs.csi.k8s.io",
+			Referenced:      true,
+		}},
+	}, {
+		name: "golden actor",
+		want: &ateletpb.Volume{Name: "shared", EmptyDir: &ateletpb.EmptyDirVolumeSource{}},
+	}} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := &ateletpb.WorkloadSpec{}
+			if err := appendExternalVolumes(got, template, tt.volumes, nil); err != nil {
+				t.Fatalf("appendExternalVolumes: %v", err)
+			}
+			if diff := cmp.Diff(&ateletpb.WorkloadSpec{Volumes: []*ateletpb.Volume{tt.want}}, got, protocmp.Transform()); diff != "" {
+				t.Errorf("appendExternalVolumes mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // The fallback spec carries every provisioned volume, whatever the
 // ExternalVolumes preview gate says, so atelet can unmount them.
 func TestFallbackWorkloadSpec(t *testing.T) {

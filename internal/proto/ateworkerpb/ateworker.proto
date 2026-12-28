@@ -412,6 +412,13 @@ message VolumeMount {
   // +k8s:maxLength=4096
   // +k8s:customValidation # clean absolute path, not /dev, outside /dev/pts, /proc and /sys
   string mount_path = 2;
+  // referenced marks an external volume that the actors of a template share.
+  // The golden snapshot is taken over an empty directory in its place, so the
+  // file system behind the mount can differ between a checkpoint and its
+  // restore. Only external_volume_mounts set it.
+  //
+  // +k8s:optional
+  bool referenced = 3;
 }
 
 // WakeupProbe describes how to check that a container is ready to serve.

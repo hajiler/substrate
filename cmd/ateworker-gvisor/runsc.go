@@ -112,6 +112,7 @@ func noRootContainerArgs(containerName string) []string {
 func (r *runsc) writeSpec(containerName string) error {
 	bundlePath := ociBundlePath(r.actorDirs, containerName)
 	var spec *specs.Spec
+	var referencedVolumes []string
 	if containerName == ocispec.SandboxID {
 		// atelet makes only the application containers' bundles.
 		if err := os.MkdirAll(bundlePath, 0o700); err != nil {
@@ -124,13 +125,19 @@ func (r *runsc) writeSpec(containerName string) error {
 			return fmt.Errorf("container %q is not in the workload spec", containerName)
 		}
 		spec = ocispec.Build(ocispec.Options{ActorUID: r.actorUID, ActorDirs: r.actorDirs, Container: r.containers[i]})
+		for _, m := range r.containers[i].GetExternalVolumeMounts() {
+			if m.GetReferenced() {
+				referencedVolumes = append(referencedVolumes, m.GetName())
+			}
+		}
 	}
 	ocispec.ShapeGVisor(spec, ocispec.GVisorOptions{
-		ActorUID:       r.actorUID,
-		ActorDirs:      r.actorDirs,
-		ContainerName:  containerName,
-		DurableVolumes: r.durableVolumes,
-		Size:           r.size,
+		ActorUID:          r.actorUID,
+		ActorDirs:         r.actorDirs,
+		ContainerName:     containerName,
+		DurableVolumes:    r.durableVolumes,
+		ReferencedVolumes: referencedVolumes,
+		Size:              r.size,
 	})
 	return ocispec.Save(bundlePath, spec)
 }

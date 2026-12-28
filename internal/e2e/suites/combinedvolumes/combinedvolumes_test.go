@@ -81,6 +81,10 @@ const (
 	// postSnapshotName is written after the last snapshot was taken, so a
 	// revert's effect on a volume shows up as whether it still exists.
 	postSnapshotName = "post-snapshot.txt"
+
+	// sharedName is written by the actor that references the first actor's
+	// external volume.
+	sharedName = "shared.txt"
 )
 
 const probeName = e2e.ProbeName
@@ -532,5 +536,75 @@ func TestCombinedVolumes(t *testing.T) {
 			requireExternalVolume(t)
 			requireContentAtBoth(resumeCtx, t, router, actorRef, extPathA+"/"+postSnapshotName, extPathB+"/"+postSnapshotName, probeWrittenContent)
 		})
+	})
+
+	// A second template references the first actor's volume. Its golden
+	// snapshot is taken over an empty directory, and its actor restores from
+	// that snapshot onto the volume.
+	t.Run("ReferencedExternalVolume", func(t *testing.T) {
+		requireExternalVolume(t)
+		// The volume is READ_WRITE_ONCE, so its owner releases it first.
+		suspended, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: actorRef.ToObjectRef()})
+		if err != nil {
+			t.Fatalf("SuspendActor: %v", err)
+		}
+		volumes := suspended.GetActor().GetStatus().GetExternalVolumes()
+		if len(volumes) != 1 {
+			t.Fatalf("status.externalVolumes = %v, want one volume", volumes)
+		}
+
+		sharedTmpl := &ateapi.ActorTemplate{
+			Metadata:       &ateapi.ResourceMetadata{Atespace: atespace, Name: "shared-" + ns.Name},
+			WorkerSelector: tmpl.GetWorkerSelector(),
+			Containers:     tmpl.GetContainers(),
+			Resources:      tmpl.GetResources(),
+			SnapshotConfig: tmpl.GetSnapshotConfig(),
+		}
+		for _, vol := range tmpl.GetVolumes() {
+			if vol.GetName() == extVolume {
+				vol = &ateapi.Volume{Name: extVolume, External: &ateapi.ExternalVolumeSource{ExternalVolume: volumes[0].GetExternalVolume()}}
+			}
+			sharedTmpl.Volumes = append(sharedTmpl.Volumes, vol)
+		}
+		if _, err := clients.SubstrateAPI.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: sharedTmpl}); err != nil {
+			t.Fatalf("CreateActorTemplate: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = clients.SubstrateAPI.DeleteActorTemplate(context.Background(), &ateapi.DeleteActorTemplateRequest{ActorTemplate: e2e.TemplateRef(sharedTmpl)})
+		})
+		e2e.WaitForSubstrateTemplateReady(ctx, t, clients, atespace, sharedTmpl.GetMetadata().GetName())
+
+		sharedRef := resources.ActorRef{Atespace: atespace, Name: "cv-shared-" + ns.Name}
+		if _, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{
+			Actor: &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: sharedRef.Atespace, Name: sharedRef.Name},
+				ActorTemplate: e2e.TemplateRef(sharedTmpl),
+			},
+		}); err != nil {
+			t.Fatalf("CreateActor: %v", err)
+		}
+		t.Cleanup(func() {
+			cleanupCtx := context.Background()
+			_, _ = clients.SubstrateAPI.SuspendActor(cleanupCtx, &ateapi.SuspendActorRequest{Actor: sharedRef.ToObjectRef()})
+			_, _ = clients.SubstrateAPI.DeleteActor(cleanupCtx, &ateapi.DeleteActorRequest{Actor: sharedRef.ToObjectRef()})
+		})
+
+		resumeCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		defer cancel()
+		if _, err := e2e.ResumeActorAwaitCapacity(t, resumeCtx, clients, &ateapi.ResumeActorRequest{Actor: sharedRef.ToObjectRef()}); err != nil {
+			t.Fatalf("ResumeActor from the golden snapshot: %v", err)
+		}
+		// The first actor's write shows the volume is mounted, not the golden
+		// actor's empty directory.
+		requireContentAtBoth(resumeCtx, t, router, sharedRef, extPathA+"/multi.txt", extPathB+"/multi.txt", probeWrittenContent)
+		requireWrite(resumeCtx, t, router, sharedRef, extPathA+"/"+sharedName)
+
+		if _, err := clients.SubstrateAPI.SuspendActor(resumeCtx, &ateapi.SuspendActorRequest{Actor: sharedRef.ToObjectRef(), Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS}}); err != nil {
+			t.Fatalf("SuspendActor: %v", err)
+		}
+		if _, err := e2e.ResumeActorAwaitCapacity(t, resumeCtx, clients, &ateapi.ResumeActorRequest{Actor: sharedRef.ToObjectRef()}); err != nil {
+			t.Fatalf("ResumeActor after suspend: %v", err)
+		}
+		requireContentAtBoth(resumeCtx, t, router, sharedRef, extPathA+"/"+sharedName, extPathB+"/"+sharedName, probeWrittenContent)
 	})
 }

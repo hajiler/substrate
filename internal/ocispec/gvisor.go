@@ -31,6 +31,10 @@ import (
 // name is drawn from, so no actor container can collide with it.
 const SandboxID = "_sandbox"
 
+// disableFileHandleSharing is the mount option runsc derives for a bind source
+// on NFS or FUSE.
+const disableFileHandleSharing = "disable_file_handle_sharing"
+
 // GVisorOptions describes the gVisor-specific context of one actor container.
 type GVisorOptions struct {
 	ActorUID      string
@@ -38,6 +42,9 @@ type GVisorOptions struct {
 	ContainerName string
 	// DurableVolumes are declared on the sandbox spec only.
 	DurableVolumes []string
+	// ReferencedVolumes are the container's external volumes whose mounts
+	// set referenced.
+	ReferencedVolumes []string
 	// Size sizes the container's cgroup leaf and caps its /tmp. Only gVisor
 	// applies it; a microVM container's limits come from its own declared
 	// resources (see sizing).
@@ -50,8 +57,9 @@ func GVisorCgroupLeaf(actorUID, containerName string) string {
 }
 
 // ShapeGVisor adds runsc CRI annotations, durable-dir mount hints, and
-// per-container cgroups to the spec, caps /tmp at half the memory limit, and
-// drops mounts and mount options runsc supplies or ignores. It is idempotent.
+// per-container cgroups to the spec, caps /tmp at half the memory limit,
+// disables file handle sharing on referenced external volumes, and drops
+// mounts and mount options runsc supplies or ignores. It is idempotent.
 func ShapeGVisor(spec *specs.Spec, o GVisorOptions) {
 	if spec.Annotations == nil {
 		spec.Annotations = make(map[string]string)
@@ -82,6 +90,18 @@ func ShapeGVisor(spec *specs.Spec, o GVisorOptions) {
 		spec.Mounts[i].Options = slices.DeleteFunc(slices.Clone(spec.Mounts[i].Options), func(opt string) bool {
 			return opt == "strictatime"
 		})
+	}
+	// runsc requires unchanged mount options across MEMORY restores, and adds
+	// this one itself when the source is on NFS or FUSE. A referenced volume's
+	// golden snapshot is taken over a local directory, so set it up front.
+	for _, v := range o.ReferencedVolumes {
+		source := filepath.Join(o.ActorDirs.GetExternalVolumeMountsDir(), v)
+		for i := range spec.Mounts {
+			m := &spec.Mounts[i]
+			if m.Type == "bind" && m.Source == source && !slices.Contains(m.Options, disableFileHandleSharing) {
+				m.Options = append(m.Options, disableFileHandleSharing)
+			}
+		}
 	}
 	// runsc's tmpfs defaults to half of the node's memory. Cap /tmp at half the
 	// actor's memory limit, matching the guest kernel's default on microVM.

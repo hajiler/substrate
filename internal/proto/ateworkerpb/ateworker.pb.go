@@ -1153,7 +1153,14 @@ type VolumeMount struct {
 	// +k8s:required
 	// +k8s:maxLength=4096
 	// +k8s:customValidation # clean absolute path, not /dev, outside /dev/pts, /proc and /sys
-	MountPath     string `protobuf:"bytes,2,opt,name=mount_path,json=mountPath,proto3" json:"mount_path,omitempty"`
+	MountPath string `protobuf:"bytes,2,opt,name=mount_path,json=mountPath,proto3" json:"mount_path,omitempty"`
+	// referenced marks an external volume that the actors of a template share.
+	// The golden snapshot is taken over an empty directory in its place, so the
+	// file system behind the mount can differ between a checkpoint and its
+	// restore. Only external_volume_mounts set it.
+	//
+	// +k8s:optional
+	Referenced    bool `protobuf:"varint,3,opt,name=referenced,proto3" json:"referenced,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1200,6 +1207,13 @@ func (x *VolumeMount) GetMountPath() string {
 		return x.MountPath
 	}
 	return ""
+}
+
+func (x *VolumeMount) GetReferenced() bool {
+	if x != nil {
+		return x.Referenced
+	}
+	return false
 }
 
 // WakeupProbe describes how to check that a container is ready to serve.
@@ -2300,11 +2314,14 @@ const file_internal_proto_ateworkerpb_ateworker_proto_rawDesc = "" +
 	"\x06limits\x18\x01 \x01(\v2\x14.ateworker.ResourcesR\x06limits\"U\n" +
 	"\tResources\x12%\n" +
 	"\x0ecpu_millicores\x18\x01 \x01(\x03R\rcpuMillicores\x12!\n" +
-	"\fmemory_bytes\x18\x02 \x01(\x03R\vmemoryBytes\"@\n" +
+	"\fmemory_bytes\x18\x02 \x01(\x03R\vmemoryBytes\"`\n" +
 	"\vVolumeMount\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
-	"mount_path\x18\x02 \x01(\tR\tmountPath\"k\n" +
+	"mount_path\x18\x02 \x01(\tR\tmountPath\x12\x1e\n" +
+	"\n" +
+	"referenced\x18\x03 \x01(\bR\n" +
+	"referenced\"k\n" +
 	"\vWakeupProbe\x123\n" +
 	"\bhttp_get\x18\x01 \x01(\v2\x18.ateworker.HttpGetActionR\ahttpGet\x12'\n" +
 	"\x0ftimeout_seconds\x18\x02 \x01(\x05R\x0etimeoutSeconds\"7\n" +

@@ -44,11 +44,18 @@ var testActorDirs = &ateworkerpb.ActorDirs{
 // sandbox spec with no process and no rootfs. It makes the sandbox bundle.
 func TestWriteSpec(t *testing.T) {
 	root := t.TempDir()
-	actorDirs := &ateworkerpb.ActorDirs{RootDir: root, OciBundleDir: filepath.Join(root, "bundles")}
+	actorDirs := &ateworkerpb.ActorDirs{RootDir: root, OciBundleDir: filepath.Join(root, "bundles"), ExternalVolumeMountsDir: filepath.Join(root, "volumes")}
 	r := &runsc{
-		actorUID:   "uid-a",
-		actorDirs:  actorDirs,
-		containers: []*ateworkerpb.Container{{Name: "app", ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app", "serve"}}}},
+		actorUID:  "uid-a",
+		actorDirs: actorDirs,
+		containers: []*ateworkerpb.Container{{
+			Name:          "app",
+			ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app", "serve"}},
+			ExternalVolumeMounts: []*ateworkerpb.VolumeMount{
+				{Name: "scratch", MountPath: "/scratch"},
+				{Name: "shared", MountPath: "/shared", Referenced: true},
+			},
+		}},
 	}
 	// atelet makes the application bundle; writeSpec does not make it.
 	if err := r.writeSpec("app"); err == nil {
@@ -80,6 +87,16 @@ func TestWriteSpec(t *testing.T) {
 		}
 		if want := []string{"/app", "serve"}; spec.Process == nil || !slices.Equal(spec.Process.Args, want) {
 			t.Errorf("%s process = %+v, want args %v", name, spec.Process, want)
+		}
+		// Only the referenced external volume disables file handle sharing.
+		for dest, want := range map[string][]string{
+			"/scratch": {"bind", "rw", "nodev"},
+			"/shared":  {"bind", "rw", "nodev", "disable_file_handle_sharing"},
+		} {
+			i := slices.IndexFunc(spec.Mounts, func(m specs.Mount) bool { return m.Destination == dest })
+			if i < 0 || !slices.Equal(spec.Mounts[i].Options, want) {
+				t.Errorf("%s mount %s = %+v, want options %v", name, dest, spec.Mounts, want)
+			}
 		}
 	}
 	if err := r.writeSpec("missing"); err == nil {

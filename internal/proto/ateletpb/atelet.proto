@@ -715,6 +715,12 @@ message ExternalVolumeSource {
   // +k8s:eachVal=+k8s:maxBytes=256
   // +k8s:customValidation # at most 512 bytes in total; no control characters or surrounding whitespace
   repeated string mount_options = 5;
+
+  // referenced is set when the ActorTemplate references an existing
+  // ExternalVolume instead of provisioning one per actor.
+  //
+  // +k8s:optional
+  bool referenced = 6;
 }
 
 message ImageVolumeSource {

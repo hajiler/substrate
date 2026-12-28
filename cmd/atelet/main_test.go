@@ -805,6 +805,8 @@ func TestBuildWorkerWorkloadSpecForwardsDurableDirMounts(t *testing.T) {
 			{Name: "data", DurableDir: &ateletpb.DurableDirVolumeSource{}},
 			{Name: "cache", DurableDir: &ateletpb.DurableDirVolumeSource{}},
 			{Name: "scratch", External: &ateletpb.ExternalVolumeSource{}},
+			{Name: "shared", External: &ateletpb.ExternalVolumeSource{Referenced: true}},
+			{Name: "placeholder", EmptyDir: &ateletpb.EmptyDirVolumeSource{}},
 			{Name: "system-info", SystemInfo: &ateletpb.SystemInfoVolumeSource{}},
 		},
 		Containers: []*ateletpb.Container{
@@ -814,6 +816,8 @@ func TestBuildWorkerWorkloadSpecForwardsDurableDirMounts(t *testing.T) {
 					{Name: "data", MountPath: "/home/counter"},
 					{Name: "cache", MountPath: "/var/cache"},
 					{Name: "scratch", MountPath: "/scratch"},
+					{Name: "shared", MountPath: "/shared"},
+					{Name: "placeholder", MountPath: "/placeholder"},
 					{Name: "system-info", MountPath: "/run/ate"},
 				},
 			},
@@ -827,7 +831,9 @@ func TestBuildWorkerWorkloadSpecForwardsDurableDirMounts(t *testing.T) {
 		},
 	}
 	// worker needs the volume NAME as well as the path: the name selects the
-	// per-volume directory on the host, and an actor may have several.
+	// per-volume directory on the host, and an actor may have several. Only a
+	// referenced external volume, or the empty_dir in its place, is marked
+	// referenced.
 	want := &ateworkerpb.WorkloadSpec{
 		Containers: []*ateworkerpb.Container{
 			{
@@ -838,6 +844,8 @@ func TestBuildWorkerWorkloadSpecForwardsDurableDirMounts(t *testing.T) {
 				},
 				ExternalVolumeMounts: []*ateworkerpb.VolumeMount{
 					{Name: "scratch", MountPath: "/scratch"},
+					{Name: "shared", MountPath: "/shared", Referenced: true},
+					{Name: "placeholder", MountPath: "/placeholder", Referenced: true},
 				},
 				SystemInfoVolumeMounts: []*ateworkerpb.VolumeMount{
 					{Name: "system-info", MountPath: "/run/ate"},

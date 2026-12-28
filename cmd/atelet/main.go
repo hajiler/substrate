@@ -2347,6 +2347,8 @@ func buildWorkerWorkloadSpec(spec *ateletpb.WorkloadSpec, containerSpecs []*atew
 				extMounts = append(extMounts, &ateworkerpb.VolumeMount{
 					Name:      volName,
 					MountPath: vm.GetMountPath(),
+					// An empty_dir stands in for a referenced volume.
+					Referenced: vol.GetEmptyDir() != nil || vol.GetExternal().GetReferenced(),
 				})
 			case vol.GetSystemInfo() != nil:
 				siMounts = append(siMounts, &ateworkerpb.VolumeMount{

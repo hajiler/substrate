@@ -37,7 +37,8 @@ var parityActorDirs = &ateworkerpb.ActorDirs{
 	ExternalVolumeMountsDir:   "/node/actors/a/volumes",
 }
 
-// parityOptions mounts one volume of every kind.
+// parityOptions mounts one volume of every kind, and a referenced external
+// volume.
 var parityOptions = Options{
 	ActorUID:  testActorUID,
 	ActorDirs: parityActorDirs,
@@ -46,13 +47,16 @@ var parityOptions = Options{
 		ContainerSpec:          &ateworkerpb.ContainerSpec{Args: []string{"/app"}},
 		DurableDirVolumeMounts: []*ateworkerpb.VolumeMount{{Name: "data", MountPath: "/var/data"}},
 		SystemInfoVolumeMounts: []*ateworkerpb.VolumeMount{{Name: "sysinfo", MountPath: "/run/ate"}},
-		ExternalVolumeMounts:   []*ateworkerpb.VolumeMount{{Name: "csi", MountPath: "/mnt/csi"}},
-		ImageVolumeMounts:      []*ateworkerpb.VolumeMount{{Name: "agent", MountPath: "/ate"}},
+		ExternalVolumeMounts: []*ateworkerpb.VolumeMount{
+			{Name: "csi", MountPath: "/mnt/csi"},
+			{Name: "shared", MountPath: "/mnt/shared", Referenced: true},
+		},
+		ImageVolumeMounts: []*ateworkerpb.VolumeMount{{Name: "agent", MountPath: "/ate"}},
 	},
 }
 
 // parityMountPaths are where parityOptions mounts its volumes.
-var parityMountPaths = []string{"/var/data", "/run/ate", "/mnt/csi", "/ate"}
+var parityMountPaths = []string{"/var/data", "/run/ate", "/mnt/csi", "/mnt/shared", "/ate"}
 
 var paritySize = sizing.SandboxSize{MilliCPU: 500, MemoryBytes: 512 << 20}
 
@@ -171,6 +175,7 @@ func TestShapeMicroVM_TranslatesSourcesIntoTheShare(t *testing.T) {
 		{"/var/data", GuestSharedDir + "/" + ShareDurable + "/data", []string{"rbind", "rw", "nodev"}},
 		{"/run/ate", GuestSharedDir + "/" + ShareSystemInfo + "/sysinfo", []string{"rbind", "ro", "nodev"}},
 		{"/mnt/csi", GuestSharedDir + "/" + ShareCSI + "/csi", []string{"rbind", "rw", "nodev"}},
+		{"/mnt/shared", GuestSharedDir + "/" + ShareCSI + "/shared", []string{"rbind", "rw", "nodev"}},
 		{"/ate", GuestSharedDir + "/c_app/" + ShareVolumes + "/agent", []string{"rbind", "ro", "nodev"}},
 	} {
 		m := mountFor(t, spec, tc.dest)
@@ -178,6 +183,27 @@ func TestShapeMicroVM_TranslatesSourcesIntoTheShare(t *testing.T) {
 			t.Errorf("%s source = %q, want %q", tc.dest, m.Source, tc.wantSource)
 		}
 		if !slices.Equal(m.Options, tc.wantOpts) {
+			t.Errorf("%s options = %v, want %v", tc.dest, m.Options, tc.wantOpts)
+		}
+	}
+}
+
+// ShapeGVisor disables file handle sharing on referenced external volumes
+// only.
+func TestShapeGVisor_DisablesFileHandleSharingOnReferencedVolumes(t *testing.T) {
+	spec := Build(parityOptions)
+	ShapeGVisor(spec, GVisorOptions{ActorUID: testActorUID, ActorDirs: parityActorDirs, ContainerName: "app", ReferencedVolumes: []string{"shared"}, Size: paritySize})
+	for _, tc := range []struct {
+		dest     string
+		wantOpts []string
+	}{
+		{"/var/data", []string{"bind", "rw", "nodev"}},
+		{"/run/ate", []string{"bind", "ro", "nodev"}},
+		{"/mnt/csi", []string{"bind", "rw", "nodev"}},
+		{"/mnt/shared", []string{"bind", "rw", "nodev", "disable_file_handle_sharing"}},
+		{"/ate", []string{"bind", "ro", "nodev"}},
+	} {
+		if m := mountFor(t, spec, tc.dest); !slices.Equal(m.Options, tc.wantOpts) {
 			t.Errorf("%s options = %v, want %v", tc.dest, m.Options, tc.wantOpts)
 		}
 	}
@@ -195,7 +221,7 @@ func TestShapeMicroVM_UnstagedSourceIsAnError(t *testing.T) {
 // Shaping a spec twice leaves its mounts and options unchanged.
 func TestShapeGVisor_Idempotent(t *testing.T) {
 	spec := Build(parityOptions)
-	o := GVisorOptions{ActorUID: testActorUID, ActorDirs: parityActorDirs, ContainerName: "app", Size: paritySize}
+	o := GVisorOptions{ActorUID: testActorUID, ActorDirs: parityActorDirs, ContainerName: "app", ReferencedVolumes: []string{"shared"}, Size: paritySize}
 	ShapeGVisor(spec, o)
 	first := make([]specs.Mount, len(spec.Mounts))
 	for i, m := range spec.Mounts {
