@@ -373,6 +373,107 @@ func TestPlugin_AttachVolume(t *testing.T) {
 	}
 }
 
+// Each access mode maps to a CSI access mode on the publish and stage calls. A
+// ReadOnlyMany volume is published read-only on the node, and on the
+// controller only with PUBLISH_READONLY.
+func TestPlugin_AccessMode(t *testing.T) {
+	publish := csi.ControllerServiceCapability_RPC_PUBLISH_UNPUBLISH_VOLUME
+	publishReadonly := csi.ControllerServiceCapability_RPC_PUBLISH_READONLY
+	for _, tt := range []struct {
+		name                   string
+		mode                   volume.AccessMode
+		controllerCaps         []csi.ControllerServiceCapability_RPC_Type
+		want                   csi.VolumeCapability_AccessMode_Mode
+		wantControllerReadonly bool
+		wantNodeReadonly       bool
+	}{
+		{
+			name:           "read-write-once",
+			controllerCaps: []csi.ControllerServiceCapability_RPC_Type{publish, publishReadonly},
+			want:           csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+		},
+		{
+			name:                   "read-only-many with PUBLISH_READONLY",
+			mode:                   volume.ReadOnlyMany,
+			controllerCaps:         []csi.ControllerServiceCapability_RPC_Type{publish, publishReadonly},
+			want:                   csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY,
+			wantControllerReadonly: true,
+			wantNodeReadonly:       true,
+		},
+		{
+			name:             "read-only-many without PUBLISH_READONLY",
+			mode:             volume.ReadOnlyMany,
+			controllerCaps:   []csi.ControllerServiceCapability_RPC_Type{publish},
+			want:             csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY,
+			wantNodeReadonly: true,
+		},
+		{
+			name:           "read-write-many",
+			mode:           volume.ReadWriteMany,
+			controllerCaps: []csi.ControllerServiceCapability_RPC_Type{publish, publishReadonly},
+			want:           csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var attach *csi.ControllerPublishVolumeRequest
+			var stage *csi.NodeStageVolumeRequest
+			var mount *csi.NodePublishVolumeRequest
+			driver := &mockCSIDriver{
+				controllerGetCapabilitiesFunc: reportCaps(tt.controllerCaps...),
+				controllerPublishVolumeFunc: func(_ context.Context, req *csi.ControllerPublishVolumeRequest) (*csi.ControllerPublishVolumeResponse, error) {
+					attach = req
+					return &csi.ControllerPublishVolumeResponse{}, nil
+				},
+				nodeStageVolumeFunc: func(_ context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+					stage = req
+					return &csi.NodeStageVolumeResponse{}, nil
+				},
+				nodePublishVolumeFunc: func(_ context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+					mount = req
+					return &csi.NodePublishVolumeResponse{}, nil
+				},
+			}
+			endpoint, cleanup := startMockCSIDriver(t, driver)
+			defer cleanup()
+			client, err := NewCSIClient(endpoint, nil)
+			if err != nil {
+				t.Fatalf("failed to create CSI client: %v", err)
+			}
+			defer client.Close()
+
+			ctx := context.Background()
+			tmpDir := t.TempDir()
+			plugin := NewPlugin(client, mockDriverName)
+			plugin.holdersDirPrefix = filepath.Join(tmpDir, "holders")
+			plugin.stagingDirPrefix = filepath.Join(tmpDir, "staging")
+			plugin.InitControllerCapabilities(ctx)
+			plugin.InitNodeCapabilities(ctx)
+
+			if _, err := plugin.AttachVolume(ctx, volume.AttachVolumeRequest{VolumeID: "test-vol", Node: "node-1", AccessMode: tt.mode}); err != nil {
+				t.Fatalf("AttachVolume failed: %v", err)
+			}
+			if err := plugin.MountVolume(ctx, volume.MountVolumeRequest{ActorUID: "actor-1", VolumeID: "test-vol", TargetPath: filepath.Join(tmpDir, "target"), AccessMode: tt.mode}); err != nil {
+				t.Fatalf("MountVolume failed: %v", err)
+			}
+			for call, got := range map[string]csi.VolumeCapability_AccessMode_Mode{
+				"ControllerPublishVolume": attach.GetVolumeCapability().GetAccessMode().GetMode(),
+				"NodeStageVolume":         stage.GetVolumeCapability().GetAccessMode().GetMode(),
+				"NodePublishVolume":       mount.GetVolumeCapability().GetAccessMode().GetMode(),
+			} {
+				if got != tt.want {
+					t.Errorf("%s access mode = %v, want %v", call, got, tt.want)
+				}
+			}
+			if got := attach.GetReadonly(); got != tt.wantControllerReadonly {
+				t.Errorf("ControllerPublishVolume readonly = %v, want %v", got, tt.wantControllerReadonly)
+			}
+			if got := mount.GetReadonly(); got != tt.wantNodeReadonly {
+				t.Errorf("NodePublishVolume readonly = %v, want %v", got, tt.wantNodeReadonly)
+			}
+		})
+	}
+}
+
 func TestPlugin_DetachVolume(t *testing.T) {
 	driver := &mockCSIDriver{}
 	endpoint, cleanup := startMockCSIDriver(t, driver)

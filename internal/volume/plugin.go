@@ -18,6 +18,16 @@ import (
 	"context"
 )
 
+// AccessMode says how a volume is shared between actors. The zero value is
+// ReadWriteOnce.
+type AccessMode int
+
+const (
+	ReadWriteOnce AccessMode = iota
+	ReadOnlyMany
+	ReadWriteMany
+)
+
 // CreateVolumeRequest describes a volume to provision.
 type CreateVolumeRequest struct {
 	// Name is the name to provision the volume under.
@@ -58,6 +68,9 @@ type AttachVolumeRequest struct {
 	Node string
 	// MountOptions are filesystem mount flags from the volume's class.
 	MountOptions []string
+	// AccessMode is the access mode of the volume. A ReadOnlyMany volume is
+	// attached read-only if the driver supports that.
+	AccessMode AccessMode
 }
 
 // AttachVolumeResponse describes a completed attachment.
@@ -91,6 +104,9 @@ type MountVolumeRequest struct {
 	// ActorUID is the actor the volume is mounted for. A node stages a volume
 	// once and unstages it after the last actor holding it unmounts.
 	ActorUID string
+	// AccessMode is the access mode of the volume. A ReadOnlyMany volume is
+	// mounted read-only.
+	AccessMode AccessMode
 }
 
 // UnmountVolumeRequest describes a volume to unmount from the local node.

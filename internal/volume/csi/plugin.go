@@ -207,7 +207,8 @@ func (p *Plugin) CreateVolume(ctx context.Context, req volume.CreateVolumeReques
 		CapacityRange: &csi.CapacityRange{
 			RequiredBytes: req.CapacityBytes,
 		},
-		VolumeCapabilities: getStandardCapabilities(req.MountOptions),
+		// Only per-actor volumes are provisioned.
+		VolumeCapabilities: getStandardCapabilities(volume.ReadWriteOnce, req.MountOptions),
 		Parameters:         req.Parameters,
 	}
 	if req.SourceSnapshotID != "" {
@@ -286,8 +287,9 @@ func (p *Plugin) AttachVolume(ctx context.Context, req volume.AttachVolumeReques
 	csiReq := &csi.ControllerPublishVolumeRequest{
 		VolumeId:         req.VolumeID,
 		NodeId:           req.Node,
-		VolumeCapability: getStandardCapabilities(req.MountOptions)[0], // Use primary capability
-		Readonly:         false,
+		VolumeCapability: getStandardCapabilities(req.AccessMode, req.MountOptions)[0], // Use primary capability
+		// The CSI spec requires false without PUBLISH_READONLY.
+		Readonly: req.AccessMode == volume.ReadOnlyMany && p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_PUBLISH_READONLY),
 	}
 
 	resp, err := p.client.ControllerPublishVolume(ctx, csiReq)
@@ -448,8 +450,8 @@ func (p *Plugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest)
 		VolumeId:          req.VolumeID,
 		StagingTargetPath: stagingPath,
 		TargetPath:        req.TargetPath,
-		VolumeCapability:  mountCapability(req.VolumeMountGroup, req.MountOptions),
-		Readonly:          false,
+		VolumeCapability:  mountCapability(req.AccessMode, req.VolumeMountGroup, req.MountOptions),
+		Readonly:          req.AccessMode == volume.ReadOnlyMany,
 		VolumeContext:     req.VolumeContext,
 		PublishContext:    req.PublishContext,
 	}
@@ -488,7 +490,7 @@ func (p *Plugin) stageVolume(ctx context.Context, req volume.MountVolumeRequest)
 	csiReq := &csi.NodeStageVolumeRequest{
 		VolumeId:          req.VolumeID,
 		StagingTargetPath: stagingPath,
-		VolumeCapability:  mountCapability(req.VolumeMountGroup, req.MountOptions),
+		VolumeCapability:  mountCapability(req.AccessMode, req.VolumeMountGroup, req.MountOptions),
 		VolumeContext:     req.VolumeContext,
 		PublishContext:    req.PublishContext,
 	}
@@ -587,14 +589,23 @@ func removeStagingDir(ctx context.Context, stagingPath string) {
 	}
 }
 
+// csiAccessMode maps mode to the CSI access mode.
+func csiAccessMode(mode volume.AccessMode) csi.VolumeCapability_AccessMode_Mode {
+	switch mode {
+	case volume.ReadOnlyMany:
+		return csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY
+	case volume.ReadWriteMany:
+		return csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER
+	}
+	return csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER
+}
+
 // Helper to provide standard capabilities for general volume operations.
-// TODO: Support and expose different volume access modes (e.g. ReadWriteMany, ReadOnlyMany)
-// instead of hardcoding SingleNodeWriter.
-func getStandardCapabilities(mountFlags []string) []*csi.VolumeCapability {
+func getStandardCapabilities(mode volume.AccessMode, mountFlags []string) []*csi.VolumeCapability {
 	return []*csi.VolumeCapability{
 		{
 			AccessMode: &csi.VolumeCapability_AccessMode{
-				Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+				Mode: csiAccessMode(mode),
 			},
 			AccessType: &csi.VolumeCapability_Mount{
 				Mount: &csi.VolumeCapability_MountVolume{
@@ -607,8 +618,8 @@ func getStandardCapabilities(mountFlags []string) []*csi.VolumeCapability {
 
 // mountCapability is the primary standard capability with volumeMountGroup,
 // which NodeStageVolume and NodePublishVolume both take.
-func mountCapability(volumeMountGroup string, mountFlags []string) *csi.VolumeCapability {
-	capability := getStandardCapabilities(mountFlags)[0]
+func mountCapability(mode volume.AccessMode, volumeMountGroup string, mountFlags []string) *csi.VolumeCapability {
+	capability := getStandardCapabilities(mode, mountFlags)[0]
 	capability.GetMount().VolumeMountGroup = volumeMountGroup
 	return capability
 }
