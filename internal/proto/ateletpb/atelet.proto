@@ -721,6 +721,31 @@ message ExternalVolumeSource {
   //
   // +k8s:optional
   bool referenced = 6;
+
+  // `access_mode` is the access mode of the volume's ExternalVolume. It
+  // selects the CSI access mode of the node plugin's stage and publish calls,
+  // and a READ_ONLY_MANY volume is published read-only. Unset is treated as
+  // READ_WRITE_ONCE.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:maximum=3 # keep this in sync with the VolumeAccessMode enum
+  VolumeAccessMode access_mode = 7;
+}
+
+// VolumeAccessMode is how the actors that reference an external volume share
+// it.
+enum VolumeAccessMode {
+  VOLUME_ACCESS_MODE_UNSPECIFIED = 0;
+
+  // One actor holds the volume at a time.
+  VOLUME_ACCESS_MODE_READ_WRITE_ONCE = 1;
+
+  // Any number of actors hold the volume, read-only.
+  VOLUME_ACCESS_MODE_READ_ONLY_MANY = 2;
+
+  // Any number of actors hold the volume, on any node.
+  VOLUME_ACCESS_MODE_READ_WRITE_MANY = 3;
 }
 
 message ImageVolumeSource {

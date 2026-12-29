@@ -38,6 +38,7 @@ type mountCall struct {
 	attributes       map[string]string
 	volumeMountGroup string
 	mountOptions     []string
+	accessMode       volume.AccessMode
 }
 
 type fakeWorkerPlugin struct {
@@ -57,6 +58,7 @@ func (f *fakeWorkerPlugin) MountVolume(ctx context.Context, req volume.MountVolu
 		attributes:       req.VolumeContext,
 		volumeMountGroup: req.VolumeMountGroup,
 		mountOptions:     req.MountOptions,
+		accessMode:       req.AccessMode,
 	})
 	if f.mountErrs != nil {
 		if err, ok := f.mountErrs[req.VolumeID]; ok {
@@ -181,6 +183,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			StorageVolumeId: "mock-vol-2",
 			DriverName:      "mock-driver",
 			VolumeContext:   map[string]string{"key": "val2"},
+			AccessMode:      ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_ONLY_MANY,
 		},
 	}
 	durableVol := &ateletpb.Volume{
@@ -225,7 +228,7 @@ func TestMountExternalVolumes(t *testing.T) {
 
 		wantCalls := []mountCall{
 			{volumeID: "mock-vol-1", targetPath: expectedPath1, attributes: map[string]string{"key": "val1"}},
-			{volumeID: "mock-vol-2", targetPath: expectedPath2, attributes: map[string]string{"key": "val2"}},
+			{volumeID: "mock-vol-2", targetPath: expectedPath2, attributes: map[string]string{"key": "val2"}, accessMode: volume.ReadOnlyMany},
 		}
 		if diff := cmp.Diff(wantCalls, fake.mountCalls, cmp.AllowUnexported(mountCall{})); diff != "" {
 			t.Errorf("mountCalls mismatch (-want +got):\n%s", diff)

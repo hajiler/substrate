@@ -77,6 +77,7 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 			PublishContext: ext.GetPublishContext(),
 			MountOptions:   ext.GetMountOptions(),
 			ActorUID:       actorUID,
+			AccessMode:     pluginAccessMode(ext.GetAccessMode()),
 		}
 		gid, setGroup := groups[vol.GetName()]
 		if setGroup && plugin.SupportsVolumeMountGroup() {
@@ -96,6 +97,18 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 		}
 	}
 	return nil
+}
+
+// pluginAccessMode maps the wire access mode to the volume plugin's. Unset is
+// read-write-once.
+func pluginAccessMode(mode ateletpb.VolumeAccessMode) volume.AccessMode {
+	switch mode {
+	case ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_ONLY_MANY:
+		return volume.ReadOnlyMany
+	case ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_WRITE_MANY:
+		return volume.ReadWriteMany
+	}
+	return volume.ReadWriteOnce
 }
 
 // resetEmptyDir leaves an empty directory at hostPath.
