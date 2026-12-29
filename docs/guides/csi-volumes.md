@@ -308,8 +308,8 @@ Suspended actors never hold a volume.
 
 Substrate sends the access mode to the CSI driver when it attaches and mounts
 the volume. A `ACCESS_MODE_READ_ONLY_MANY` volume is published read-only on the
-node. The mount inside the sandbox stays read-write, so a write fails at the
-node's mount.
+node, with the `ro` mount option added. The mount inside the sandbox stays
+read-write, so a write fails at the node's mount.
 
 The golden actor of such a template mounts an empty directory in place of the
 volume, so nothing an actor reads from the volume during warmup is in the

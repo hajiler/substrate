@@ -166,6 +166,12 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 			if csi == nil {
 				return fmt.Errorf("%w: %s", errVolumeNotProvisioned, vol.GetName())
 			}
+			// Not every driver acts on the read-only publish, so the mount
+			// flag is set as well.
+			mountOptions := csi.GetMountOptions()
+			if volumes[i].mode == ateapi.AccessMode_ACCESS_MODE_READ_ONLY_MANY && !slices.Contains(mountOptions, "ro") {
+				mountOptions = append(slices.Clone(mountOptions), "ro")
+			}
 			workloadSpec.Volumes = append(workloadSpec.Volumes, &ateletpb.Volume{
 				Name: vol.GetName(),
 				External: &ateletpb.ExternalVolumeSource{
@@ -173,7 +179,7 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 					DriverName:      csi.GetDriverName(),
 					VolumeContext:   csi.GetVolumeContext(),
 					PublishContext:  volumePublishContexts[vol.GetName()],
-					MountOptions:    csi.GetMountOptions(),
+					MountOptions:    mountOptions,
 					AccessMode:      ateletAccessMode(volumes[i].mode),
 					Referenced:      vol.GetExternal().GetExternalVolume() != nil,
 				},

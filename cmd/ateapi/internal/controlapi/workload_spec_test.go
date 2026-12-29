@@ -484,11 +484,11 @@ func TestAppendExternalVolumes_Referenced(t *testing.T) {
 		}},
 	}
 	csi := &ateapi.CsiVolumeStatus{VolumeId: "nfs-1", DriverName: "nfs.csi.k8s.io", MountOptions: []string{"nfsvers=4.1"}}
-	external := func(mode ateletpb.VolumeAccessMode) *ateletpb.Volume {
+	external := func(mode ateletpb.VolumeAccessMode, mountOptions ...string) *ateletpb.Volume {
 		return &ateletpb.Volume{Name: "shared", External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "nfs-1",
 			DriverName:      "nfs.csi.k8s.io",
-			MountOptions:    []string{"nfsvers=4.1"},
+			MountOptions:    append([]string{"nfsvers=4.1"}, mountOptions...),
 			Referenced:      true,
 			AccessMode:      mode,
 		}}
@@ -506,10 +506,9 @@ func TestAppendExternalVolumes_Referenced(t *testing.T) {
 		volumes: []actorVolume{{name: "shared", csi: csi, mode: ateapi.AccessMode_ACCESS_MODE_READ_WRITE_ONCE}},
 		want:    external(ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_WRITE_ONCE),
 	}, {
-		// The driver mounts it read-only, so no ro mount option is added.
 		name:    "read-only-many",
 		volumes: []actorVolume{{name: "shared", csi: csi, mode: ateapi.AccessMode_ACCESS_MODE_READ_ONLY_MANY}},
-		want:    external(ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_ONLY_MANY),
+		want:    external(ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_ONLY_MANY, "ro"),
 	}, {
 		name:    "read-write-many",
 		volumes: []actorVolume{{name: "shared", csi: csi, mode: ateapi.AccessMode_ACCESS_MODE_READ_WRITE_MANY}},
