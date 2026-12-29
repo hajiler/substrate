@@ -17,6 +17,7 @@ package functionaltest
 import (
 	"testing"
 
+	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"google.golang.org/grpc/codes"
@@ -25,6 +26,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/functionaltest/harness"
 	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 )
 
 // Imports a READ_WRITE_ONCE volume that a producer and a consumer template
@@ -130,6 +132,67 @@ func TestSharedExternalVolume_ReadWriteMany(t *testing.T) {
 		if got, want := len(h.Volumes.List()[0].AttachedTo), 1-i; got != want {
 			t.Errorf("volume attached to %d nodes after %d actors suspended, want %d", got, i+1, want)
 		}
+	}
+}
+
+// The volume's access mode reaches the CSI driver's publish call and the
+// workload spec atelet restores from. A READ_ONLY_MANY volume is published
+// read-only.
+func TestSharedExternalVolume_AccessModeReachesDriver(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name         string
+		mode         ateapi.AccessMode
+		wantCSI      csi.VolumeCapability_AccessMode_Mode
+		wantReadonly bool
+		wantAtelet   ateletpb.VolumeAccessMode
+	}{
+		{
+			name:         "read-only-many",
+			mode:         ateapi.AccessMode_ACCESS_MODE_READ_ONLY_MANY,
+			wantCSI:      csi.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY,
+			wantReadonly: true,
+			wantAtelet:   ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_ONLY_MANY,
+		},
+		{
+			name:       "read-write-many",
+			mode:       ateapi.AccessMode_ACCESS_MODE_READ_WRITE_MANY,
+			wantCSI:    csi.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER,
+			wantAtelet: ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_WRITE_MANY,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
+			as := h.CreateAtespace("team-a")
+			pool := h.CreateWorkerPool("pool1", nil)
+			node := h.Node("a")
+			h.AddWorker(pool, node)
+			volume := h.ImportVolume(as, "repo", "repo-v1", tt.mode)
+			tmpl := h.NewTemplate(as, pool, h.WithSharedVolume("repo", "/repo", volume))
+
+			volumeCalls := h.Volumes.RecordCalls()
+			ateletCalls := node.Atelet.RecordCalls()
+			h.RunningActor(as, tmpl)
+
+			publish := onlyCall[*csi.ControllerPublishVolumeRequest](t, volumeCalls)
+			if got := publish.GetVolumeCapability().GetAccessMode().GetMode(); got != tt.wantCSI {
+				t.Errorf("ControllerPublishVolume access mode = %v, want %v", got, tt.wantCSI)
+			}
+			if got := publish.GetReadonly(); got != tt.wantReadonly {
+				t.Errorf("ControllerPublishVolume readonly = %v, want %v", got, tt.wantReadonly)
+			}
+			restore := onlyCall[*ateletpb.RestoreRequest](t, ateletCalls)
+			var got []ateletpb.VolumeAccessMode
+			for _, vol := range restore.GetSpec().GetVolumes() {
+				if ext := vol.GetExternal(); ext != nil {
+					got = append(got, ext.GetAccessMode())
+				}
+			}
+			if diff := cmp.Diff([]ateletpb.VolumeAccessMode{tt.wantAtelet}, got); diff != "" {
+				t.Errorf("access modes in the Restore workload spec (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

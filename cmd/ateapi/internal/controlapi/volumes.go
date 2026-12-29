@@ -608,6 +608,7 @@ func attachActorVolume(ctx context.Context, registry VolumePluginRegistry, refs 
 		VolumeID:     vol.csi.GetVolumeId(),
 		Node:         node,
 		MountOptions: vol.csi.GetMountOptions(),
+		AccessMode:   pluginAccessMode(vol.mode),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to attach volume %q to node %q: %w", vol.csi.GetVolumeId(), node, err)
@@ -618,6 +619,18 @@ func attachActorVolume(ctx context.Context, registry VolumePluginRegistry, refs 
 		}
 	}
 	return resp.PublishContext, nil
+}
+
+// pluginAccessMode maps an ExternalVolume's access mode to the volume
+// plugin's. Unset is read-write-once.
+func pluginAccessMode(mode ateapi.AccessMode) volume.AccessMode {
+	switch mode {
+	case ateapi.AccessMode_ACCESS_MODE_READ_ONLY_MANY:
+		return volume.ReadOnlyMany
+	case ateapi.AccessMode_ACCESS_MODE_READ_WRITE_MANY:
+		return volume.ReadWriteMany
+	}
+	return volume.ReadWriteOnce
 }
 
 // finishVolumeDetach detaches vol from node if a ref is detaching it there,

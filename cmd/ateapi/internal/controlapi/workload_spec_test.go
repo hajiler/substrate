@@ -473,8 +473,8 @@ func TestAppendExternalVolumes(t *testing.T) {
 	}
 }
 
-// A volume the template references is marked referenced. The golden actor,
-// which has no entry for it, gets an empty directory.
+// A volume the template references is marked referenced and carries its access
+// mode. The golden actor, which has no entry for it, gets an empty directory.
 func TestAppendExternalVolumes_Referenced(t *testing.T) {
 	template := &ateapi.ActorTemplate{
 		Containers: []*ateapi.Container{{Name: "main", VolumeMounts: []*ateapi.VolumeMount{{Name: "shared", MountPath: "/mnt/shared"}}}},
@@ -483,18 +483,37 @@ func TestAppendExternalVolumes_Referenced(t *testing.T) {
 			External: &ateapi.ExternalVolumeSource{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "shared"}},
 		}},
 	}
+	csi := &ateapi.CsiVolumeStatus{VolumeId: "nfs-1", DriverName: "nfs.csi.k8s.io", MountOptions: []string{"nfsvers=4.1"}}
+	external := func(mode ateletpb.VolumeAccessMode) *ateletpb.Volume {
+		return &ateletpb.Volume{Name: "shared", External: &ateletpb.ExternalVolumeSource{
+			StorageVolumeId: "nfs-1",
+			DriverName:      "nfs.csi.k8s.io",
+			MountOptions:    []string{"nfsvers=4.1"},
+			Referenced:      true,
+			AccessMode:      mode,
+		}}
+	}
 	for _, tt := range []struct {
 		name    string
 		volumes []actorVolume
 		want    *ateletpb.Volume
 	}{{
 		name:    "actor",
-		volumes: []actorVolume{{name: "shared", csi: &ateapi.CsiVolumeStatus{VolumeId: "nfs-1", DriverName: "nfs.csi.k8s.io"}}},
-		want: &ateletpb.Volume{Name: "shared", External: &ateletpb.ExternalVolumeSource{
-			StorageVolumeId: "nfs-1",
-			DriverName:      "nfs.csi.k8s.io",
-			Referenced:      true,
-		}},
+		volumes: []actorVolume{{name: "shared", csi: csi}},
+		want:    external(ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_UNSPECIFIED),
+	}, {
+		name:    "read-write-once",
+		volumes: []actorVolume{{name: "shared", csi: csi, mode: ateapi.AccessMode_ACCESS_MODE_READ_WRITE_ONCE}},
+		want:    external(ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_WRITE_ONCE),
+	}, {
+		// The driver mounts it read-only, so no ro mount option is added.
+		name:    "read-only-many",
+		volumes: []actorVolume{{name: "shared", csi: csi, mode: ateapi.AccessMode_ACCESS_MODE_READ_ONLY_MANY}},
+		want:    external(ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_ONLY_MANY),
+	}, {
+		name:    "read-write-many",
+		volumes: []actorVolume{{name: "shared", csi: csi, mode: ateapi.AccessMode_ACCESS_MODE_READ_WRITE_MANY}},
+		want:    external(ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_WRITE_MANY),
 	}, {
 		name: "golden actor",
 		want: &ateletpb.Volume{Name: "shared", EmptyDir: &ateletpb.EmptyDirVolumeSource{}},

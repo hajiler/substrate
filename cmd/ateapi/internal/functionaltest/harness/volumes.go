@@ -130,12 +130,13 @@ func (s *volumeServer) GetPluginInfo(context.Context, *csi.GetPluginInfoRequest)
 }
 
 // ControllerGetCapabilities implements csi.ControllerServer. The fake creates,
-// deletes, publishes and unpublishes volumes.
+// deletes, publishes and unpublishes volumes, and publishes them read-only.
 func (s *volumeServer) ControllerGetCapabilities(context.Context, *csi.ControllerGetCapabilitiesRequest) (*csi.ControllerGetCapabilitiesResponse, error) {
 	var caps []*csi.ControllerServiceCapability
 	for _, rpc := range []csi.ControllerServiceCapability_RPC_Type{
 		csi.ControllerServiceCapability_RPC_CREATE_DELETE_VOLUME,
 		csi.ControllerServiceCapability_RPC_PUBLISH_UNPUBLISH_VOLUME,
+		csi.ControllerServiceCapability_RPC_PUBLISH_READONLY,
 	} {
 		caps = append(caps, &csi.ControllerServiceCapability{
 			Type: &csi.ControllerServiceCapability_Rpc{Rpc: &csi.ControllerServiceCapability_RPC{Type: rpc}},

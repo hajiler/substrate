@@ -166,10 +166,6 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 			if csi == nil {
 				return fmt.Errorf("%w: %s", errVolumeNotProvisioned, vol.GetName())
 			}
-			mountOptions := csi.GetMountOptions()
-			if volumes[i].mode == ateapi.AccessMode_ACCESS_MODE_READ_ONLY_MANY && !slices.Contains(mountOptions, "ro") {
-				mountOptions = append(slices.Clone(mountOptions), "ro")
-			}
 			workloadSpec.Volumes = append(workloadSpec.Volumes, &ateletpb.Volume{
 				Name: vol.GetName(),
 				External: &ateletpb.ExternalVolumeSource{
@@ -177,13 +173,28 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 					DriverName:      csi.GetDriverName(),
 					VolumeContext:   csi.GetVolumeContext(),
 					PublishContext:  volumePublishContexts[vol.GetName()],
-					MountOptions:    mountOptions,
+					MountOptions:    csi.GetMountOptions(),
+					AccessMode:      ateletAccessMode(volumes[i].mode),
 					Referenced:      vol.GetExternal().GetExternalVolume() != nil,
 				},
 			})
 		}
 	}
 	return nil
+}
+
+// ateletAccessMode projects an ExternalVolume's access mode onto the atelet
+// wire enum.
+func ateletAccessMode(mode ateapi.AccessMode) ateletpb.VolumeAccessMode {
+	switch mode {
+	case ateapi.AccessMode_ACCESS_MODE_READ_WRITE_ONCE:
+		return ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_WRITE_ONCE
+	case ateapi.AccessMode_ACCESS_MODE_READ_ONLY_MANY:
+		return ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_ONLY_MANY
+	case ateapi.AccessMode_ACCESS_MODE_READ_WRITE_MANY:
+		return ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_READ_WRITE_MANY
+	}
+	return ateletpb.VolumeAccessMode_VOLUME_ACCESS_MODE_UNSPECIFIED
 }
 
 func isVolumeMounted(volumeName string, template *ateapi.ActorTemplate) bool {
